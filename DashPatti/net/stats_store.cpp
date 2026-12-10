@@ -1,6 +1,8 @@
 #include "stats_store.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 
@@ -26,6 +28,7 @@ bool StatsStore::load(Stats& out) const {
     s.coinsLost = root.get("coins_lost").asInt(0);
     s.matchWins = root.get("match_wins").asInt(0);
     s.bestWins = root.get("best_wins").asInt(0);
+    s.lastDailyClaim = root.get("last_daily_claim").asString();
     for (const json::Value& e : root.get("history").asArray()) {
         MatchRecord r;
         r.result = e.get("result").asString();
@@ -59,6 +62,7 @@ bool StatsStore::save(const Stats& stats) const {
     o["coins_lost"] = json::Value::makeNumber(stats.coinsLost);
     o["match_wins"] = json::Value::makeNumber(stats.matchWins);
     o["best_wins"] = json::Value::makeNumber(stats.bestWins);
+    o["last_daily_claim"] = json::Value::makeString(stats.lastDailyClaim);
     json::Array hist;
     for (const MatchRecord& r : stats.history) {
         json::Object e;
@@ -83,6 +87,28 @@ bool StatsStore::save(const Stats& stats) const {
 bool StatsStore::reset() {
     Stats empty;
     return save(empty);
+}
+
+std::string todayLocalDate() {
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#if defined(_WIN32)
+    if (localtime_s(&tm, &now) != 0) return {};
+#else
+    if (!localtime_r(&now, &tm)) return {};
+#endif
+    char buf[16];
+    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tm) == 0) return {};
+    return buf;
+}
+
+bool claimDailyBonus(Stats& stats, const std::string& today) {
+    // ISO dates compare lexicographically: an empty last claim (fresh
+    // install / legacy save) always grants, today <= last grants nothing.
+    if (today.empty() || today <= stats.lastDailyClaim) return false;
+    stats.lastDailyClaim = today;
+    stats.coins += kDailyBonusCoins;
+    return true;
 }
 
 }  // namespace dash

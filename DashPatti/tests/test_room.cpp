@@ -149,6 +149,7 @@ TEST_CASE("room: the settings and the stats round-trip") {
     stats.matches = 4;
     stats.wins = 7;
     stats.coins = 1234;
+    stats.lastDailyClaim = "2026-12-09";
     MatchRecord rec;
     rec.result = "win";
     rec.stake = 250;
@@ -162,6 +163,31 @@ TEST_CASE("room: the settings and the stats round-trip") {
     CHECK(loadedStats.matches == 4);
     CHECK(loadedStats.wins == 7);
     CHECK(loadedStats.coins == 1234);
+    CHECK(loadedStats.lastDailyClaim == "2026-12-09");
+
+    // Daily check-in: only a strictly later calendar day grants +500, once.
+    CHECK(kDailyBonusCoins == 500);
+    CHECK(!claimDailyBonus(loadedStats, "2026-12-09"));  // already claimed
+    CHECK(loadedStats.coins == 1234);
+    CHECK(!claimDailyBonus(loadedStats, "2026-12-01"));  // clock set back
+    CHECK(!claimDailyBonus(loadedStats, ""));            // no date, no grant
+    CHECK(claimDailyBonus(loadedStats, "2026-12-10"));
+    CHECK(loadedStats.coins == 1234 + kDailyBonusCoins);
+    CHECK(loadedStats.lastDailyClaim == "2026-12-10");
+    CHECK(!claimDailyBonus(loadedStats, "2026-12-10"));  // same day again
+    CHECK(claimDailyBonus(loadedStats, "2026-12-11"));
+    CHECK(loadedStats.coins == 1234 + 2 * kDailyBonusCoins);
+
+    // A fresh install (no claim date yet) is granted the bonus on first open.
+    Stats fresh;
+    CHECK(claimDailyBonus(fresh, "2026-12-11"));
+    CHECK(fresh.coins == kDailyBonusCoins);
+
+    // todayLocalDate() is a YYYY-MM-DD local date.
+    const std::string today = todayLocalDate();
+    REQUIRE(today.size() == 10);
+    CHECK(today[4] == '-');
+    CHECK(today[7] == '-');
     REQUIRE(loadedStats.history.size() == 1);
     CHECK(loadedStats.history[0].result == "win");
     CHECK(statsStore.reset());

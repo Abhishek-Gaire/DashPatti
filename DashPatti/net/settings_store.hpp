@@ -8,6 +8,7 @@ struct Settings {
     bool music = true;
     bool sfx = true;
     float speed = 1.0f;         // 0.5 .. 2.0
+    int aiLevel = 0;            // computer players: 0 = Default, 1 = Monte-Carlo
     std::string language = "en";  // "en" | "ne"
 };
 

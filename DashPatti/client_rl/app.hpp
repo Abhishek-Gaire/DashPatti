@@ -40,7 +40,7 @@ private:
     void drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle = false);
     void drawConfirmModal(const char* titleKey, const char* bodyKey, const char* okId,
                           const char* cancelId);
-    void showToast(const std::string& text);
+    void showToast(const std::string& text, float seconds = 1.9f);
     void drawOverlay(const std::string& id, const std::string& titleKey, float w, float h);
 
     void onClick(const std::string& id);
@@ -68,9 +68,9 @@ private:
     bool resetSettingsModal_ = false, resetStatsModal_ = false;
     std::string toastText_;                             // bottom toast (settings/stats)
     float toastUntil_ = -1.0f;
+    bool dailyBonusPending_ = false;  // granted at startup; toast after the splash
     int walletBeforeMatch_ = 0;                         // coins at startMatch, for the record delta
     int lobbySeats_ = 4;
-    std::vector<int> lobbyAi_;  // 0 = default, 1 = monte carlo
     bool verbose_ = false;
     bool quit_ = false;
     uint64_t seed_ = 0;
