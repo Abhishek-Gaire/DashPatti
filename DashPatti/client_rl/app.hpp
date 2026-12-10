@@ -37,7 +37,7 @@ private:
     void drawGameplay();
     void drawMatchOver();
     // Shared sub-screen chrome (Settings/Stats/How-to headers, confirm sheet).
-    void drawScreenHeader(const char* titleKey, bool showChip);
+    void drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle = false);
     void drawConfirmModal(const char* titleKey, const char* bodyKey, const char* okId,
                           const char* cancelId);
     void showToast(const std::string& text);

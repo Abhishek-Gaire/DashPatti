@@ -233,14 +233,15 @@ float drawCoinChip(int coins, float rightEdge, float top, float h, int valueSize
 
 void drawScreenFooter() {
     Color cream = px::cream();
-    Color dim{cream.r, cream.g, cream.b, 140};
+    Color dim{cream.r, cream.g, cream.b, 130};
     std::string head = "v0.1.0 \xc2\xb7 ";
     std::string tail = i18n::t("home_footer");
-    float total = i18n::widthRaw(head, 16) + i18n::widthRaw(tail, 16);
+    const int fs = 15;
+    float total = i18n::widthRaw(head, fs) + i18n::widthRaw(tail, fs);
     float pen = 640.0f - total * 0.5f;
-    i18n::drawRaw(head, pen, 684.0f, 16, dim);
-    pen += i18n::widthRaw(head, 16);
-    i18n::drawRaw(tail, pen, 684.0f, 16, dim);
+    i18n::drawRaw(head, pen, 678.0f, fs, dim);
+    pen += i18n::widthRaw(head, fs);
+    i18n::drawRaw(tail, pen, 676.0f, fs, dim);  // atlas Devanagari sits ~2px low
 }
 
 // "+400" / "−1,450" for the stats coin cells.
@@ -651,14 +652,14 @@ void App::draw() {
         float now = static_cast<float>(GetTime());
         if (!toastText_.empty() && now < toastUntil_) {
             float fade = std::clamp((toastUntil_ - now) / 0.25f, 0.0f, 1.0f);
-            float tw = i18n::widthRaw(toastText_, 17);
-            float w = tw + 44.0f, h = 46.0f;
-            Rectangle pill{640.0f - w * 0.5f, 720.0f - 30.0f - h, w, h};
+            // sits above the footer line (footer text starts at y 676)
+            float tw = i18n::widthRaw(toastText_, 16);
+            float w = tw + 44.0f, h = 40.0f;
+            Rectangle pill{640.0f - w * 0.5f, 624.0f, w, h};
             unsigned char a = static_cast<unsigned char>(fade * 255.0f);
-            px::rounded(pill, 14.0f, Color{5, 20, 20, static_cast<unsigned char>(230 * fade)});
-            px::roundedOutline(pill, 14.0f, 1.0f,
-                               Color{166, 124, 46, a});
-            i18n::drawRaw(toastText_, pill.x + 22.0f, pill.y + 13.0f, 17,
+            px::rounded(pill, h * 0.5f, Color{5, 20, 20, static_cast<unsigned char>(235 * fade)});
+            px::roundedOutline(pill, h * 0.5f, 1.0f, Color{166, 124, 46, a});
+            i18n::drawRaw(toastText_, pill.x + 22.0f, pill.y + 10.0f, 16,
                           Color{243, 232, 207, a});
         }
     }
@@ -1119,18 +1120,27 @@ void App::drawHome() {
 
 // ------------------------------------------------------- shared chrome --
 
-void App::drawScreenHeader(const char* titleKey, bool showChip) {
+void App::drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle) {
     Color gold = px::gold();
     Color cream = px::cream();
-    // Back arrow button: 52x46 ellipse at (44, 11).
-    DrawEllipse(70, 34, 26.0f, 23.0f, Color{5, 20, 20, 140});
-    DrawEllipseLines(70, 34, 26.0f, 23.0f, Color{gold.r, gold.g, gold.b, 115});
-    drawCentered("\xe2\x86\x90", 70.0f, 23.0f, 20, cream);
-    hits_.add("btn-back", px::Rect{44.0f, 11.0f, 52.0f, 46.0f});
-    drawTrackedLeft(i18n::t(titleKey), 112.0f, 19.0f, 26, gold, 0.5f);
+    // Round back button (44px), hover-lit; vertically aligned with the coin chip.
+    const Vector2 c{60.0f, 40.0f};
+    const float r = 22.0f;
+    bool hot = CheckCollisionPointCircle(uiMouse(), c, r + 4.0f);
+    DrawCircleV(c, r, hot ? Color{18, 58, 56, 215} : Color{5, 20, 20, 150});
+    DrawRing(c, r - 1.0f, r, 0.0f, 360.0f, 48,
+             hot ? px::goldHi() : Color{gold.r, gold.g, gold.b, 110});
+    drawCentered("\xe2\x86\x90", c.x, c.y - 11.0f, 19, hot ? px::goldHi() : cream);
+    hits_.add("btn-back", px::Rect{c.x - r - 4.0f, c.y - r - 4.0f, 2.0f * r + 8.0f, 2.0f * r + 8.0f});
+    if (centerTitle) {
+        drawTrackedCentered(i18n::t(titleKey), 640.0f, c.y - 17.0f, 28, gold, 1.0f);
+    } else {
+        drawTrackedLeft(i18n::t(titleKey), 98.0f, c.y - 16.0f, 26, gold, 0.5f);
+    }
     if (showChip) {
-        float chipX = drawCoinChip(stats_.coins, 1248.0f, 11.0f, 40.0f, 19);
-        hits_.add("btn-profile", px::Rect{chipX, 11.0f, 1248.0f - chipX, 40.0f});
+        const float chipRight = 1280.0f - 24.0f;
+        float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
+        hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
     }
 }
 
@@ -1174,71 +1184,130 @@ void App::drawConfirmModal(const char* titleKey, const char* bodyKey, const char
 
 // --------------------------------------------------------------- settings --
 
-// Port of dashpatti_settings.html at 1280x720 (compact values measured
-// from the HTML): header 61, note, five 61px rows (stake 62), warn reset.
+// Settings on the 1280x720 canvas: three grouped panels (language | game:
+// stake + speed | sound: music + effects) with hairline dividers instead of
+// five separate cards; segmented controls share one track; quiet reset link.
 void App::drawSettings() {
     drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
-    drawScreenHeader("settings_title", true);
+    drawScreenHeader("settings_title", false, true);  // centred title, no coin chip
 
-    Color gold = px::gold();
-    Color cream = px::cream();
-    drawCentered(i18n::t("set_note"), 640.0f, 80.0f, 16,
-                 Color{cream.r, cream.g, cream.b, 140});
+    const Color gold = px::gold();
+    const Color goldHi = px::goldHi();
+    const Color cream = px::cream();
+    const Color ink = px::ink();
+    const Color dimCream{cream.r, cream.g, cream.b, 150};
+    const Vector2 mouse = uiMouse();
+    const bool modal = resetSettingsModal_;
+    auto hot = [&](Rectangle r) { return !modal && CheckCollisionPointRec(mouse, r); };
 
-    const float rowX = 310.0f, rowW = 660.0f;
-    auto rowBg = [&](float y, float h) {
-        Rectangle r{rowX, y, rowW, h};
-        px::rounded(r, 14.0f, Color{5, 20, 20, 140});
-        px::roundedOutline(r, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+    drawCentered(i18n::t("set_note"), 640.0f, 78.0f, 15, Color{cream.r, cream.g, cream.b, 130});
+
+    const float panelX = 320.0f, panelW = 640.0f;
+    const float padX = 26.0f;
+    const float ctrlRight = panelX + panelW - padX;
+
+    auto panel = [&](float y, float h) {
+        Rectangle r{panelX, y, panelW, h};
+        px::rounded(Rectangle{r.x + 2.0f, r.y + 5.0f, r.width - 4.0f, r.height}, 16.0f,
+                    Color{0, 0, 0, 55});
+        px::rounded(r, 16.0f, Color{5, 22, 22, 165});
+        px::roundedOutline(r, 16.0f, 1.0f, Color{gold.r, gold.g, gold.b, 70});
     };
-    auto rowLabels = [&](float y, const char* titleKey, const char* subKey) {
-        i18n::drawRaw(i18n::t(titleKey), rowX + 22.0f, y + 14.0f, 18, cream);
-        i18n::drawRaw(i18n::t(subKey), rowX + 22.0f, y + 44.0f, 14,
-                      Color{cream.r, cream.g, cream.b, 153});
+    auto divider = [&](float y) {
+        DrawRectangleRec(Rectangle{panelX + padX, y, panelW - 2.0f * padX, 1.0f},
+                         Color{gold.r, gold.g, gold.b, 38});
     };
-    auto segButton = [&](float x, float y, float w, float h, const std::string& label,
-                         bool selected, const char* id) {
-        Rectangle r{x, y, w, h};
-        if (selected) {
-            px::glow(r, 12.0f);
-            px::rounded(r, 12.0f, gold);
-            px::roundedOutline(r, 12.0f, 1.0f, px::goldHi());
-            drawCentered(label, x + w * 0.5f, y + 17.0f, 17, px::ink());
-        } else {
-            px::rounded(r, 12.0f, Color{5, 20, 20, 140});
-            px::roundedOutline(r, 12.0f, 1.0f, Color{gold.r, gold.g, gold.b, 102});
-            drawCentered(label, x + w * 0.5f, y + 17.0f, 17, cream);
+    // title + hint, vertically centred in a row of height h
+    auto rowLabels = [&](float y, float h, const char* titleKey, const char* subKey) {
+        float top = y + h * 0.5f - 21.0f;
+        i18n::drawRaw(i18n::t(titleKey), panelX + padX, top, 18, cream);
+        i18n::drawRaw(i18n::t(subKey), panelX + padX, top + 26.0f, 14, dimCream);
+    };
+    // atlas-drawn Devanagari rides ~2px high inside pills
+    auto nudge = [](const std::string& t) { return hasNonAscii(t) ? 2.0f : 0.0f; };
+    // one track holding all options; the selected one is a solid gold pill
+    auto segmented = [&](float y, float h, int n, const std::string* labels, const bool* sel,
+                         const char* const* ids) {
+        const float ch = 42.0f, pad = 4.0f, ls = 16.0f;
+        float widths[4];
+        float total = pad * 2.0f;
+        for (int i = 0; i < n; ++i) {
+            widths[i] = i18n::widthRaw(labels[i], static_cast<int>(ls)) + 34.0f;
+            total += widths[i];
         }
-        hits_.add(id, px::Rect{x, y, w, h});
+        float x = ctrlRight - total;
+        float cy = y + (h - ch) * 0.5f;
+        Rectangle track{x, cy, total, ch};
+        px::rounded(track, ch * 0.5f, Color{0, 0, 0, 70});
+        px::roundedOutline(track, ch * 0.5f, 1.0f, Color{gold.r, gold.g, gold.b, 80});
+        float pen = x + pad;
+        for (int i = 0; i < n; ++i) {
+            Rectangle seg{pen, cy + pad, widths[i], ch - 2.0f * pad};
+            bool h2 = hot(seg);
+            if (sel[i]) {
+                gradientRounded(seg, seg.height * 0.5f, goldHi, gold, gold);
+                drawCentered(labels[i], seg.x + seg.width * 0.5f, seg.y + 7.5f + nudge(labels[i]),
+                             static_cast<int>(ls), ink);
+            } else {
+                if (h2) px::rounded(seg, seg.height * 0.5f, Color{243, 232, 207, 22});
+                drawCentered(labels[i], seg.x + seg.width * 0.5f, seg.y + 7.5f + nudge(labels[i]),
+                             static_cast<int>(ls), h2 ? goldHi : cream);
+            }
+            hits_.add(ids[i], px::Rect{seg.x, seg.y, seg.width, seg.height});
+            pen += widths[i];
+        }
+    };
+    auto toggle = [&](float y, float h, bool on, const char* id) {
+        const float tw = 54.0f, th = 30.0f;
+        float tx = ctrlRight - tw, ty = y + (h - th) * 0.5f;
+        Rectangle r{tx, ty, tw, th};
+        bool h2 = hot(Rectangle{tx - 6.0f, ty - 6.0f, tw + 12.0f, th + 12.0f});
+        if (on) {
+            gradientRounded(r, th * 0.5f, goldHi, gold, px::goldDark());
+        } else {
+            px::rounded(r, th * 0.5f, Color{0, 0, 0, 80});
+        }
+        px::roundedOutline(r, th * 0.5f, 1.0f,
+                           h2 ? goldHi
+                              : (on ? Color{gold.r, gold.g, gold.b, 255}
+                                    : Color{cream.r, cream.g, cream.b, 70}));
+        float kr = 11.0f;
+        float kx = on ? tx + tw - 4.0f - kr : tx + 4.0f + kr;
+        DrawCircleV(Vector2{kx, ty + th * 0.5f + 1.0f}, kr, Color{0, 0, 0, 60});
+        DrawCircleV(Vector2{kx, ty + th * 0.5f}, kr, on ? ink : Color{cream.r, cream.g, cream.b, 200});
+        hits_.add(id, px::Rect{tx - 6.0f, ty - 6.0f, tw + 12.0f, th + 12.0f});
     };
 
-    float y = 118.0f;
-    // Language
-    rowBg(y, 80.0f);
-    rowLabels(y, "set_lang_label", "set_lang_sub");
+    const float rowH = 76.0f;
+    const float groupGap = 20.0f;
+    float y = 130.0f;
+
+    // ---- group 1: language ---------------------------------------------------
+    panel(y, rowH);
+    rowLabels(y, rowH, "set_lang_label", "set_lang_sub");
     {
-        float h = 52.0f, cy = y + (80.0f - h) * 0.5f;
-        float wEn = i18n::widthRaw("EN", 17) + 38.0f;
-        float wNe = i18n::widthRaw("\xe0\xa4\xa8\xe0\xa5\x87\xe0\xa4\xaa\xe0\xa4\xbe\xe0\xa4\xb2\xe0\xa5\x80", 17) + 38.0f;
-        float x = rowX + rowW - 20.0f - (wEn + 10.0f + wNe);
-        segButton(x, cy, wEn, h, "EN", i18n::lang() == i18n::Lang::En, "btn-language-en");
-        segButton(x + wEn + 10.0f, cy, wNe, h,
-                  "\xe0\xa4\xa8\xe0\xa5\x87\xe0\xa4\xaa\xe0\xa4\xbe\xe0\xa4\xb2\xe0\xa5\x80",
-                  i18n::lang() == i18n::Lang::Ne, "btn-language-ne");
+        const std::string labels[2] = {
+            "EN", "\xe0\xa4\xa8\xe0\xa5\x87\xe0\xa4\xaa\xe0\xa4\xbe\xe0\xa4\xb2\xe0\xa5\x80"};
+        const bool sel[2] = {i18n::lang() == i18n::Lang::En, i18n::lang() == i18n::Lang::Ne};
+        const char* ids[2] = {"btn-language-en", "btn-language-ne"};
+        segmented(y, rowH, 2, labels, sel, ids);
     }
-    y += 92.0f;
-    // Stake slider (100..1000 step 50, saved on release)
-    rowBg(y, 80.0f);
-    rowLabels(y, "stake", "set_stake_sub");
+    y += rowH + groupGap;
+
+    // ---- group 2: game (stake + speed) --------------------------------------
+    const float stakeH = 92.0f;
+    panel(y, stakeH + rowH);
+    rowLabels(y, stakeH, "stake", "set_stake_sub");
     {
-        float boxW = 330.0f, boxX = rowX + rowW - 20.0f - boxW;
+        // stake slider: 100..1000 step 50, saved on release
+        const float boxW = 270.0f, boxX = ctrlRight - boxW;
         std::string val = coinText(settings_.stake) + " \xe2\x82\xa8";
-        float vw = i18n::widthRaw(val, 19);
-        i18n::drawRaw(val, boxX + boxW - vw, y + 13.0f, 19, gold);
-        float trackY = y + 52.0f;
-        Vector2 m = uiMouse();
-        bool inside = m.x >= boxX - 5.0f && m.x <= boxX + boxW + 5.0f &&
-                      m.y >= trackY - 12.0f && m.y <= trackY + 16.0f;
+        float vw = i18n::widthRaw(val, 20);
+        i18n::drawRaw(val, ctrlRight - vw, y + 16.0f, 20, goldHi);
+        float trackY = y + 54.0f;
+        Vector2 m = mouse;
+        bool inside = !modal && m.x >= boxX - 8.0f && m.x <= boxX + boxW + 8.0f &&
+                      m.y >= trackY - 14.0f && m.y <= trackY + 18.0f;
         if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && inside) stakeDrag_ = true;
         if (stakeDrag_) {
             float p = std::clamp((m.x - boxX) / boxW, 0.0f, 1.0f);
@@ -1255,70 +1324,64 @@ void App::drawSettings() {
             }
         }
         float prop = static_cast<float>(settings_.stake - 100) / 900.0f;
-        px::rounded(Rectangle{boxX, trackY, boxW, 6.0f}, 3.0f, Color{5, 20, 20, 179});
-        if (prop > 0.0f) {
-            px::rounded(Rectangle{boxX, trackY, boxW * prop, 6.0f}, 3.0f, gold);
+        // track, with a tick every 100
+        px::rounded(Rectangle{boxX, trackY, boxW, 6.0f}, 3.0f, Color{243, 232, 207, 34});
+        for (int k = 0; k <= 9; ++k) {
+            float tx = boxX + boxW * static_cast<float>(k) / 9.0f;
+            DrawRectangleRec(Rectangle{tx - 0.5f, trackY + 11.0f, 1.0f, 4.0f},
+                             Color{cream.r, cream.g, cream.b, 60});
         }
+        if (prop > 0.0f) px::rounded(Rectangle{boxX, trackY, boxW * prop, 6.0f}, 3.0f, gold);
         float thumbX = boxX + boxW * prop;
-        DrawCircleV(Vector2{thumbX, trackY + 3.0f}, 12.0f, px::goldHi());
-        DrawCircleLines(static_cast<int>(thumbX), static_cast<int>(trackY + 3.0f), 12.0f,
-                        px::goldDark());
+        bool thumbHot = inside || stakeDrag_;
+        float tr = thumbHot ? 12.5f : 11.0f;
+        Vector2 tc{thumbX, trackY + 3.0f};
+        DrawCircleV(Vector2{tc.x, tc.y + 2.0f}, tr, Color{0, 0, 0, 80});
+        DrawCircleV(tc, tr, goldHi);
+        DrawCircleV(tc, 4.0f, px::goldDark());
+        // range ends
+        Color endTone{cream.r, cream.g, cream.b, 110};
+        i18n::drawRaw("100", boxX, trackY + 17.0f, 12, endTone);
+        float ew = i18n::widthRaw("1,000", 12);
+        i18n::drawRaw("1,000", boxX + boxW - ew, trackY + 17.0f, 12, endTone);
     }
-    y += 92.0f;
-    // Music / SFX toggles
-    auto toggleRow = [&](float yy, const char* titleKey, const char* subKey, bool on,
-                         const char* id) {
-        rowBg(yy, 80.0f);
-        rowLabels(yy, titleKey, subKey);
-        float tw = 66.0f, th = 36.0f;
-        float tx = rowX + rowW - 20.0f - tw, ty = yy + (80.0f - th) * 0.5f;
-        Rectangle r{tx, ty, tw, th};
-        px::rounded(r, th * 0.5f, on ? px::goldDark() : Color{5, 20, 20, 179});
-        px::roundedOutline(r, th * 0.5f, 1.0f, Color{gold.r, gold.g, gold.b, 102});
-        float kr = 12.5f;
-        float kx = on ? tx + tw - 4.0f - kr : tx + 4.0f + kr;
-        DrawCircleV(Vector2{kx, ty + th * 0.5f}, kr, on ? px::goldHi() : cream);
-        hits_.add(id, px::Rect{tx, ty, tw, th});
-    };
-    toggleRow(y, "music", "set_music_sub", settings_.music, "btn-music");
-    y += 92.0f;
-    toggleRow(y, "sfx", "set_sfx_sub", settings_.sfx, "btn-sfx");
-    y += 92.0f;
-    // Speed segmented: Slow 0.5 / Normal 1.0 / Fast 1.5
-    rowBg(y, 80.0f);
-    rowLabels(y, "set_speed_label", "set_speed_sub");
+    divider(y + stakeH);
     {
-        float h = 52.0f, cy = y + (80.0f - h) * 0.5f;
-        const char* keys[3] = {"set_slow", "set_normal", "set_fast"};
+        float ry = y + stakeH;
+        rowLabels(ry, rowH, "set_speed_label", "set_speed_sub");
+        const std::string labels[3] = {i18n::t("set_slow"), i18n::t("set_normal"),
+                                       i18n::t("set_fast")};
+        const bool sel[3] = {settings_.speed < 0.75f,
+                             settings_.speed >= 0.75f && settings_.speed <= 1.25f,
+                             settings_.speed > 1.25f};
         const char* ids[3] = {"btn-speed-slow", "btn-speed-normal", "btn-speed-fast"};
-        float widths[3];
-        float total = 0.0f;
-        for (int i = 0; i < 3; ++i) {
-            widths[i] = i18n::widthRaw(i18n::t(keys[i]), 17) + 38.0f;
-            total += widths[i] + 10.0f;
-        }
-        total -= 10.0f;
-        float x = rowX + rowW - 20.0f - total;
-        bool sel[3] = {settings_.speed < 0.75f,
-                       settings_.speed >= 0.75f && settings_.speed <= 1.25f,
-                       settings_.speed > 1.25f};
-        for (int i = 0; i < 3; ++i) {
-            segButton(x, cy, widths[i], h, i18n::t(keys[i]), sel[i], ids[i]);
-            x += widths[i] + 10.0f;
-        }
+        segmented(ry, rowH, 3, labels, sel, ids);
     }
-    y += 92.0f;
-    // Reset settings (warn)
+    y += stakeH + rowH + groupGap;
+
+    // ---- group 3: sound -------------------------------------------------------
+    panel(y, rowH * 2.0f);
+    rowLabels(y, rowH, "music", "set_music_sub");
+    toggle(y, rowH, settings_.music, "btn-music");
+    divider(y + rowH);
+    rowLabels(y + rowH, rowH, "sfx", "set_sfx_sub");
+    toggle(y + rowH, rowH, settings_.sfx, "btn-sfx");
+    y += rowH * 2.0f + 22.0f;
+
+    // ---- reset: quiet, destructive-coloured link-button ------------------------
     {
-        Rectangle r{470.0f, y, 340.0f, 52.0f};
-        px::rounded(r, 14.0f, Color{60, 18, 14, 115});
-        px::roundedOutline(r, 14.0f, 1.0f, Color{201, 106, 90, 255});
-        drawResetLabel(i18n::t("set_reset"), 640.0f, y + 16.0f, 18,
-                       Color{241, 185, 171, 255});
+        const std::string label = i18n::t("set_reset");
+        float w = i18n::widthRaw(label, 16) + 44.0f, h = 40.0f;
+        Rectangle r{640.0f - w * 0.5f, y, w, h};
+        bool h2 = hot(r);
+        Color warn{224, 138, 122, 255};
+        if (h2) px::rounded(r, h * 0.5f, Color{122, 31, 46, 90});
+        px::roundedOutline(r, h * 0.5f, 1.0f,
+                           Color{warn.r, warn.g, warn.b, static_cast<unsigned char>(h2 ? 230 : 90)});
+        drawResetLabel(label, 640.0f, y + 11.0f, 16, h2 ? Color{241, 185, 171, 255} : warn);
         hits_.add("btn-setreset-open", px::Rect{r.x, r.y, r.width, r.height});
     }
 
-    drawScreenFooter();
     if (resetSettingsModal_) {
         drawConfirmModal("set_cr_title", "set_cr_body", "btn-setreset-ok",
                          "btn-setreset-cancel");
