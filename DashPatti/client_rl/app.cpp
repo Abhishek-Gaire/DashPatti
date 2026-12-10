@@ -8,12 +8,21 @@
 
 #include "client_rl/card_art.hpp"
 #include "client_rl/i18n.hpp"
+#include "client_rl/layout.hpp"
 #include "rlgl.h"
+#include "client_rl/join_target.hpp"
+#include "client_rl/net_link.hpp"
 #include "client_rl/px/px_gameplay.hpp"
 #include "client_rl/px/px_style.hpp"
 #include "client_rl/sound.hpp"
 #include "client_rl/theme.hpp"
 #include "core/rules.hpp"
+#include "net/host_address.hpp"
+#include "net/qr_code.hpp"
+#include "net/wire.hpp"
+#ifdef PLATFORM_ANDROID
+#include "client_rl/android_jni.hpp"
+#endif
 
 namespace dash {
 namespace {
@@ -26,16 +35,22 @@ const char* kSeatKeys[4] = {"seat_south", "seat_west", "seat_north", "seat_east"
 constexpr float kDesignW = 1280.0f;
 constexpr float kDesignH = 720.0f;
 
+// Aspect-aware canvas (layout.hpp, ported from 10 Mahra): the design space
+// is centred in a canvas grown to the display aspect, so wide screens fill
+// with felt instead of pillarbox bars. On a 16:9 window (or a narrow one)
+// this reduces to the plain letterbox scale/offset it replaces.
 float uiScale() {
     const float sw = static_cast<float>(GetScreenWidth());
     const float sh = static_cast<float>(GetScreenHeight());
     if (sw <= 0.0f || sh <= 0.0f) return 1.0f;
-    return std::min(sw / kDesignW, sh / kDesignH);
+    return std::min(sw / static_cast<float>(layout::canvasWidth()), sh / kDesignH);
 }
 
 Vector2 uiOffset() {
     const float s = uiScale();
-    return {(static_cast<float>(GetScreenWidth()) - kDesignW * s) * 0.5f,
+    const float canvasW = static_cast<float>(layout::canvasWidth());
+    return {(static_cast<float>(GetScreenWidth()) - canvasW * s) * 0.5f +
+                layout::canvasOffsetX() * s,
             (static_cast<float>(GetScreenHeight()) - kDesignH * s) * 0.5f};
 }
 
@@ -69,6 +84,74 @@ void beginScissorDesign(Rectangle r) {
 }
 
 std::string numberText(int value) { return std::to_string(value); }
+
+// One typed character: desktop keyboard first, then the Android IME queue
+// fed by GameActivity's hidden EditText (see android_jni.hpp).
+int nextTypedChar() {
+    int cp = GetCharPressed();
+#ifdef PLATFORM_ANDROID
+    if (cp == 0) cp = android::popTypedChar();
+#endif
+    return cp;
+}
+
+// Normalises whatever the player pasted/scanned/typed into "ip[:port]":
+// dashpatti://join?ip=..&port=.. deep links keep their port, other URLs
+// (browser join links) lose it — 8081 is the game port, not the web port.
+std::string cleanJoinAddress(const std::string& raw) {
+    std::string t;
+    for (char c : raw)
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') t += c;
+    if (t.rfind("dashpatti://", 0) == 0) {
+        std::string ip, port;
+        const size_t ipPos = t.find("ip=");
+        if (ipPos != std::string::npos) {
+            for (size_t i = ipPos + 3; i < t.size() && ip.size() < 40; ++i) {
+                const char c = t[i];
+                if ((c >= '0' && c <= '9') || c == '.')
+                    ip += c;
+                else
+                    break;
+            }
+        }
+        const size_t portPos = t.find("port=");
+        if (portPos != std::string::npos) {
+            for (size_t i = portPos + 5; i < t.size() && port.size() < 6; ++i) {
+                if (t[i] >= '0' && t[i] <= '9')
+                    port += t[i];
+                else
+                    break;
+            }
+        }
+        if (!ip.empty()) return port.empty() ? ip : ip + ":" + port;
+        return t;
+    }
+    const size_t scheme = t.find("://");
+    if (scheme != std::string::npos) {
+        t = t.substr(scheme + 3);
+        std::string host;
+        for (char c : t) {
+            if (c == '/' || c == '?' || c == '#') break;
+            if ((c >= '0' && c <= '9') || c == '.' || c == ':') host += c;
+        }
+        const size_t colon = host.find(':');
+        if (colon != std::string::npos && host.find(':', colon + 1) == std::string::npos)
+            host = host.substr(0, colon);  // drop the (web) port
+        return host;
+    }
+    return t;
+}
+
+// The LAN address short codes expand against: Wi-Fi address on Android,
+// preferred interface address elsewhere.
+std::string localJoinIp() {
+#ifdef PLATFORM_ANDROID
+    std::string wifi;
+    if (android::wifiAddress(wifi)) return wifi;
+#endif
+    const std::string ip = preferredHostAddress();
+    return ip.empty() ? "192.168.1.1" : ip;
+}
 
 // "2450" -> "2,450" for the Home coin chip.
 std::string coinText(int value) {
@@ -495,7 +578,8 @@ constexpr int kSplashPaintFirstFrames = 3;
 Texture2D loadBrandTexture() {
     for (const char* path : {"assets/icons/window_icon_256.png",
                              "../assets/icons/window_icon_256.png",
-                             "client_rl/assets/icons/window_icon_256.png"}) {
+                             "client_rl/assets/icons/window_icon_256.png",
+                             "icons/window_icon_256.png"}) {  // APK assets root
         if (!FileExists(path)) continue;
         Image img = LoadImage(path);
         if (!IsImageValid(img)) continue;
@@ -515,12 +599,22 @@ bool App::init(int argc, char** argv) {
             verbose_ = true;
         } else if (arg == "--seed" && i + 1 < argc) {
             seed_ = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--host-port" && i + 1 < argc) {
+            pendingHostPort_ = std::atoi(argv[++i]);
+        } else if (arg == "--join" && i + 1 < argc) {
+            pendingJoin_ = argv[++i];
         } else if (arg == "--local" || arg == "--atlas") {
             // The only transport is the in-process room; the atlas is always
             // loaded next to the client.
         }
     }
     if (seed_ == 0) seed_ = static_cast<uint64_t>(std::time(nullptr));
+
+#ifdef PLATFORM_ANDROID
+    // Settings/stats files are relative paths: land them in the app's
+    // private data dir (std::fstream is not covered by raylib's fopen wrap).
+    android::chdirToInternalData();
+#endif
 
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
     InitWindow(1280, 720, "DashPatti - 10 Patti");
@@ -546,6 +640,9 @@ bool App::init(int argc, char** argv) {
         break;
     }
     SetTargetFPS(60);
+#ifdef PLATFORM_ANDROID
+    android::installLifecycleHooks();  // keep-screen-on across pause/resume
+#endif
     splashIcon_ = loadBrandTexture();
 
     i18n::init();
@@ -570,10 +667,23 @@ bool App::init(int argc, char** argv) {
     room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts * settings_.speed)));
     room_.setAnimationSpeed(settings_.speed);
     room_.setHumanCoins(stats_.coins);
+
+    // CLI multiplayer shortcuts (desktop testing / power users).
+    if (!pendingJoin_.empty()) {
+        joinText_ = pendingJoin_;
+        scene_ = Scene::Join;
+        connectJoinText();
+    } else if (pendingHostPort_ > 0) {
+        hostTcpPort_ = pendingHostPort_;
+        startHosting(false);
+    }
     return true;
 }
 
 void App::shutdown() {
+    stopHosting();
+    disconnectJoin();
+    discovery_.stop();
     saveSettings();
     if (splashTarget_.texture.id != 0) UnloadRenderTexture(splashTarget_);
     if (splashIcon_.id != 0) UnloadTexture(splashIcon_);
@@ -602,16 +712,80 @@ void App::update(float dt) {
         showToast(i18n::t("daily_bonus"), 3.5f);
         sound::play("ten_captured");
     }
-    transport_.pump();
-    room_.update(dt);
+    switch (mode_) {
+        case NetMode::Local:
+            transport_.pump();
+            room_.update(dt);
+            break;
+        case NetMode::Host:
+            if (host_)
+                for (const Event& ev : host_->drainLocal()) onRoomEvent(ev);
+            break;
+        case NetMode::JoinTcp:
+        case NetMode::JoinBt:
+            pollJoin(dt);
+            break;
+    }
     state_.tick(dt);
     sound::update();
     fly_.update(dt);
     if (scene_ != Scene::Home) homeClock_ = -1.0f;  // replay the fan deal-in on return
+
+    // LAN discovery only while the Join screen is up and unconnected.
+    const bool wantDiscovery = scene_ == Scene::Join && mode_ == NetMode::Local;
+    if (wantDiscovery && !discoveryOn_) {
+        discovery_.start();
+        discoveryOn_ = true;
+        joinRefreshT_ = 0.0f;
+    }
+    if (!wantDiscovery && discoveryOn_) {
+        discovery_.stop();
+        discoveryOn_ = false;
+        joinTables_.clear();
+    }
+    if (discoveryOn_) {
+        joinRefreshT_ -= dt;
+        if (joinRefreshT_ <= 0.0f) {
+            joinRefreshT_ = 0.25f;
+            joinTables_ = discovery_.tables();
+        }
+    }
+#ifdef PLATFORM_ANDROID
+    if (scene_ == Scene::Join && mode_ == NetMode::Local) {
+        btRefreshT_ -= dt;
+        if (btRefreshT_ <= 0.0f) {
+            btRefreshT_ = 1.0f;
+            btDevices_.clear();
+            for (const std::string& entry : android::pairedBluetoothDevices()) {
+                const size_t bar = entry.find('|');
+                if (bar != std::string::npos)
+                    btDevices_.push_back({entry.substr(0, bar), entry.substr(bar + 1)});
+            }
+        }
+    }
+    // QR scans and OS deep links arrive through the same one-shot slot.
+    {
+        std::string scanned;
+        if (android::takeQrScanResult(scanned)) {
+            joinText_ = cleanJoinAddress(scanned);
+            scene_ = Scene::Join;
+            connectJoinText();
+        }
+    }
+    const bool wantKeyboard = scene_ == Scene::Join && joinFocus_;
+    if (wantKeyboard != kbShown_) {
+        kbShown_ = wantKeyboard;
+        android::showSoftKeyboard(wantKeyboard, true);
+    }
+    updateSafeInsets();
+    android::setKeepScreenOn(scene_ == Scene::Gameplay);
+#endif
+
     int pressed = GetKeyPressed();
     if (pressed == KEY_ESCAPE) {
         resetSettingsModal_ = false;
         resetStatsModal_ = false;
+        mpOpen_ = false;
     }
     if (scene_ == Scene::HowTo || scene_ == Scene::Stats) {
         float& sc = scene_ == Scene::HowTo ? howtoScroll_ : statsScroll_;
@@ -627,6 +801,25 @@ void App::update(float dt) {
 
 void App::saveSettings() {
     settingsStore_.save(settings_);
+}
+
+// Refresh the layout safe insets from Android (physical px -> design px via
+// the current uniform scale; DashPatti renders straight to the screen, so
+// uiScale() is exactly the physical-per-design factor 10 Mahra derives
+// from JNI displaySize). No-op on desktop (insets stay zero).
+void App::updateSafeInsets() {
+    insetsT_ -= 1.0f / 60.0f;  // called once per update() (~60 Hz)
+    if (insetsT_ > 0.0f) return;
+    insetsT_ = 0.5f;
+#ifdef PLATFORM_ANDROID
+    int px[4] = {0, 0, 0, 0};
+    if (android::safeInsets(px[0], px[1], px[2], px[3])) {
+        const float s = uiScale();
+        if (s > 0.0f)
+            layout::safeInsets() =
+                layout::SafeInsets{px[0] / s, px[1] / s, px[2] / s, px[3] / s};
+    }
+#endif
 }
 
 void App::draw() {
@@ -646,6 +839,7 @@ void App::draw() {
         case Scene::Lobby: drawLobby(); break;
         case Scene::Gameplay: drawGameplay(); break;
         case Scene::MatchOver: drawMatchOver(); break;
+        case Scene::Join: drawJoin(); break;
     }
 
     // Toast (Settings/Stats feedback): pill at bottom centre, fading out.
@@ -893,7 +1087,7 @@ void App::drawHome() {
 
     // ---- header: just the coin chip, which opens the profile screen ------
     {
-        const float chipRight = 1280.0f - 24.0f;
+        const float chipRight = 1280.0f - 24.0f - layout::safeInsets().right;
         float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
         hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
     }
@@ -904,9 +1098,9 @@ void App::drawHome() {
     const float subTop = 184.0f;
     const float taglineTop = 226.0f;
     const float fanBottom = 392.0f;  // bottom edge of the centre cards
-    const float playTop = 470.0f;
+    const float playTop = 452.0f;
     const float playW = 520.0f, playH = 78.0f;
-    const float rowTop = 566.0f;
+    const float rowTop = 544.0f;
     const float rowH = 58.0f;
     const float left = 640.0f - playW * 0.5f;
 
@@ -1105,6 +1299,28 @@ void App::drawHome() {
         rowButton(2, "btn-howto", "home_howto");
     }
 
+    // ---- multiplayer ---------------------------------------------------------
+    {
+        Rectangle r{left, 612.0f, playW, 48.0f};
+        bool hot = hovered(r);
+        float press = hot && mouseDown ? 1.5f : 0.0f;
+        Rectangle face{r.x, r.y + press, r.width, r.height};
+        px::rounded(face, 13.0f, hot ? Color{18, 58, 56, 215} : Color{5, 20, 20, 150});
+        px::roundedOutline(face, 13.0f, 1.0f, hot ? goldHi : Color{gold.r, gold.g, gold.b, 110});
+        const std::string label = i18n::t("mpTitle");
+        const int ls = 19;
+        // two joined-player dots as the icon
+        const float iconW = 30.0f, iconGap = 12.0f;
+        float total = iconW + iconGap + i18n::widthRaw(label, ls);
+        float x0 = r.x + (r.width - total) * 0.5f;
+        float cy = face.y + face.height * 0.5f;
+        Color ic = hot ? goldHi : gold;
+        DrawCircleLines(static_cast<int>(x0 + 9.0f), static_cast<int>(cy), 8, ic);
+        DrawCircleLines(static_cast<int>(x0 + 21.0f), static_cast<int>(cy), 8, ic);
+        i18n::drawRaw(label, x0 + iconW + iconGap, cy - ls * 0.58f, ls, hot ? goldHi : cream);
+        hits_.add("btn-multi", px::Rect{r.x, r.y, r.width, r.height});
+    }
+
     // ---- footer -------------------------------------------------------------
     {
         Color dim{cream.r, cream.g, cream.b, 130};
@@ -1117,6 +1333,36 @@ void App::drawHome() {
         pen += i18n::widthRaw(head, fs);
         i18n::drawRaw(tail, pen, 676.0f, fs, dim);  // atlas Devanagari sits ~2px low
     }
+
+    // ---- multiplayer overlay -------------------------------------------------
+    if (mpOpen_) {
+        DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{0, 0, 0, 150});
+        hits_.add("btn-mp-back", px::Rect{0, 0, 1280, 720});  // backdrop closes (under panel)
+        const float pw = 560.0f;
+        float ph = 300.0f;
+#ifdef PLATFORM_ANDROID
+        ph += 78.0f;
+#endif
+        px::panel(px::Rect{640.0f - pw * 0.5f, 360.0f - ph * 0.5f, pw, ph}, theme::panel(),
+                  theme::gold());
+        px::label("mpTitle", px::Rect{360, 360.0f - ph * 0.5f + 22.0f, 560, 36}, 28,
+                  theme::gold(), px::Align::Center);
+        float y = 360.0f - ph * 0.5f + 78.0f;
+        auto menuItem = [&](const char* id, const char* labelKey, const char* hintKey) {
+            px::button(hits_, id, px::Rect{430, y, 420, 54}, labelKey, true, 22);
+            y += 54.0f;
+            if (hintKey)
+                px::label(hintKey, px::Rect{430, y + 2.0f, 420, 22}, 15, theme::textDim(),
+                          px::Align::Center);
+            y += hintKey ? 30.0f : 12.0f;
+        };
+        menuItem("btn-host", "host", "hintHost");
+#ifdef PLATFORM_ANDROID
+        menuItem("btn-bt-host", "btHost", "hintBt");
+#endif
+        menuItem("btn-join-open", "join", "hintJoin");
+        px::button(hits_, "btn-mp-back", px::Rect{540, y + 4.0f, 200, 44}, "back", true, 18);
+    }
 }
 
 // ------------------------------------------------------- shared chrome --
@@ -1125,7 +1371,9 @@ void App::drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle
     Color gold = px::gold();
     Color cream = px::cream();
     // Round back button (44px), hover-lit; vertically aligned with the coin chip.
-    const Vector2 c{60.0f, 40.0f};
+    // Inset by the gesture-bar/notch safe area on Android (layout.hpp).
+    const layout::SafeInsets insets = layout::safeInsets();
+    const Vector2 c{60.0f + insets.left, 40.0f};
     const float r = 22.0f;
     bool hot = CheckCollisionPointCircle(uiMouse(), c, r + 4.0f);
     DrawCircleV(c, r, hot ? Color{18, 58, 56, 215} : Color{5, 20, 20, 150});
@@ -1139,7 +1387,7 @@ void App::drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle
         drawTrackedLeft(i18n::t(titleKey), 98.0f, c.y - 16.0f, 26, gold, 0.5f);
     }
     if (showChip) {
-        const float chipRight = 1280.0f - 24.0f;
+        const float chipRight = 1280.0f - 24.0f - insets.right;
         float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
         hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
     }
@@ -1919,6 +2167,8 @@ void App::drawHowTo() {
 // panels (table size, stake), one big gold Start button. AI level is not
 // offered here; every computer seat keeps its default level.
 void App::drawLobby() {
+    if (mode_ == NetMode::Host) { drawLobbyHost(); return; }
+    if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt) { drawLobbyJoin(); return; }
     drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
     drawScreenHeader("lobby_title", false, true);
 
@@ -2012,25 +2262,350 @@ void App::drawLobby() {
     }
 }
 
+// Host lobby (10 Mahra's Host screen merged into the Lobby, DashPatti
+// colours): connection info + QR on top, seats below, Start always works
+// (empty seats are filled by AI).
+void App::drawLobbyHost() {
+    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawScreenHeader("lobby_title", false, true);
+
+    const LobbySnap snap = host_ ? host_->snapshot() : LobbySnap{};
+    const Color cream = theme::textMain();
+    const Color dim = theme::textDim();
+    const Color goldHi = theme::gold();
+    const float panelX = 320.0f, panelW = 640.0f, padX = 26.0f;
+    float y = 104.0f;
+
+    auto panelAt = [&](float yy, float hh) {
+        px::panel(px::Rect{panelX, yy, panelW, hh}, theme::panel(), theme::panelEdge());
+    };
+    auto rowLabel = [&](const char* key, float yy, float hh) {
+        px::label(key, px::Rect{panelX + padX, yy, 300, hh}, 20, cream);
+    };
+
+    // ---- table size ---------------------------------------------------------
+    panelAt(y, 68.0f);
+    rowLabel("lobby_table", y + 20.0f, 30);
+    {
+        const char* ids[3] = {"btn-table-2", "btn-table-3", "btn-table-4"};
+        const char* labels[3] = {"2", "3", "4"};
+        float cx = panelX + panelW - padX - (3.0f * 68.0f + 2.0f * 8.0f);
+        for (int i = 0; i < 3; ++i) {
+            px::choice(hits_, ids[i], px::Rect{cx, y + 11.0f, 68, 46}, labels[i],
+                       lobbySeats_ - 2 == i, 20);
+            cx += 76.0f;
+        }
+    }
+    y += 68.0f + 16.0f;
+
+    // ---- connection info ------------------------------------------------------
+    if (!hostUseBt_) {
+        panelAt(y, 148.0f);
+        const std::string addr =
+            snap.ip.empty() ? i18n::t("noLan") : snap.ip + ":" + numberText(snap.tcpPort);
+        px::rawLabel(addr, px::Rect{panelX + padX, y + 16.0f, 420, 36},
+                     snap.ip.empty() ? 20 : 30, snap.ip.empty() ? dim : goldHi);
+        px::label("qrScanToJoin", px::Rect{panelX + padX, y + 60.0f, 420, 24}, 16, dim);
+        if (snap.tcpFailed)
+            px::label("hostPortFailed", px::Rect{panelX + padX, y + 88.0f, 420, 24}, 16,
+                      theme::red());
+        if (!snap.ip.empty())
+            px::button(hits_, "btn-copy-ip", px::Rect{panelX + padX, y + 104.0f, 130, 34},
+                       "copyIp", true, 16);
+        // QR card (right): dashpatti://join?ip=..&port=..
+        if (!snap.ip.empty()) {
+            const std::string payload = "dashpatti://join?ip=" + snap.ip +
+                                        "&port=" + numberText(snap.tcpPort);
+            static std::string qrCache;
+            static QrCode qr;
+            if (qrCache != payload) {
+                qrCache = payload;
+                encodeQr(payload, qr);
+            }
+            if (qr.size > 0) {
+                const float cardS = 124.0f;
+                const float cx0 = panelX + panelW - padX - cardS;
+                const float cy0 = y + (148.0f - cardS) * 0.5f;
+                px::rounded(Rectangle{cx0, cy0, cardS, cardS}, 10.0f, theme::cardFace());
+                const float quiet = 3.0f;
+                const float cell = cardS / (qr.size + 2.0f * quiet);
+                const float ox = cx0 + (cardS - cell * qr.size) * 0.5f;
+                const float oy = cy0 + (cardS - cell * qr.size) * 0.5f;
+                for (int qy = 0; qy < qr.size; ++qy)
+                    for (int qx = 0; qx < qr.size; ++qx)
+                        if (qr.dark(qx, qy))
+                            DrawRectangleRec(Rectangle{ox + qx * cell, oy + qy * cell,
+                                                       cell + 0.5f, cell + 0.5f},
+                                             theme::cardEdge());
+            }
+        }
+        y += 148.0f + 16.0f;
+    } else {
+        panelAt(y, 92.0f);
+        px::label("btHosting", px::Rect{panelX + padX, y + 14.0f, 560, 30}, 22, goldHi);
+        px::label("hintBt", px::Rect{panelX + padX, y + 52.0f, 560, 24}, 16, dim);
+        if (snap.btFailed)
+            px::label("btUnavailable", px::Rect{panelX + padX, y + 68.0f, 560, 24}, 16,
+                      theme::red());
+        y += 92.0f + 16.0f;
+    }
+
+    // ---- seats ----------------------------------------------------------------
+    const int rows = std::max(1, snap.seatCount);
+    const float seatsH = 44.0f + rows * 42.0f;
+    panelAt(y, seatsH);
+    px::label("players", px::Rect{panelX + padX, y + 10.0f, 300, 24}, 16, dim);
+    for (int s = 0; s < rows; ++s) {
+        const float ry = y + 44.0f + s * 42.0f;
+        const bool occupied = s < static_cast<int>(snap.occupied.size()) &&
+                              snap.occupied[static_cast<size_t>(s)] != 0;
+        const Color dot = occupied ? theme::green() : Color{goldHi.r, goldHi.g, goldHi.b, 90};
+        DrawCircle(static_cast<int>(panelX + padX + 8.0f), static_cast<int>(ry + 15.0f), 7.0f,
+                   dot);
+        std::string label = s == 0 ? i18n::t("seatYou")
+                                   : occupied ? i18n::t("seatFriend") : i18n::t("seatOpen");
+        if (s == 0) label += " · HOST";
+        px::rawLabel(label, px::Rect{panelX + padX + 28.0f, ry + 4.0f, 320, 24}, 19,
+                     occupied || s == 0 ? cream : dim);
+        if (s < static_cast<int>(snap.wallets.size()) && snap.wallets[static_cast<size_t>(s)] >= 0) {
+            const std::string w =
+                coinText(snap.wallets[static_cast<size_t>(s)]) + " \xe2\x82\xa8";
+            i18n::drawRaw(w, panelX + panelW - padX - i18n::widthRaw(w, 18), ry + 5.0f, 18,
+                          dim);
+        }
+    }
+    y += seatsH + 16.0f;
+
+    // ---- hosting status + start -------------------------------------------------
+    {
+        const float pulse = 0.6f + 0.4f * std::sin(static_cast<float>(GetTime()) * 3.0f);
+        DrawCircle(static_cast<int>(panelX + padX + 6.0f), static_cast<int>(y + 12.0f), 6.0f,
+                   Color{theme::green().r, theme::green().g, theme::green().b,
+                         static_cast<unsigned char>(255.0f * pulse)});
+        px::label("hostingOn", px::Rect{panelX + padX + 22.0f, y, 420, 24}, 16, dim);
+    }
+    y += 30.0f;
+    {
+        Rectangle b{panelX, y, panelW, 60.0f};
+        const Vector2 mouse = uiMouse();
+        const bool hot = CheckCollisionPointRec(mouse, b);
+        px::rounded(Rectangle{b.x + 2.0f, b.y + 5.0f, b.width - 4.0f, b.height}, 16.0f,
+                    Color{0, 0, 0, 80});
+        gradientRounded(b, 16.0f, hot ? Color{250, 226, 160, 255} : goldHi, theme::gold(),
+                        theme::accentDark());
+        const std::string label = i18n::t("lobby_start");
+        drawCentered(label, 640.0f, b.y + (b.height - 24.0f) * 0.5f - 2.0f, 24,
+                     theme::cardEdge());
+        hits_.add("btn-lobby-start", px::Rect{b.x, b.y, b.width, b.height});
+    }
+}
+
+// Joined player's waiting lobby: seats from the host broadcast, no Start —
+// the host begins the match for everyone.
+void App::drawLobbyJoin() {
+    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawScreenHeader("lobby_title", false, true);
+
+    const Color cream = theme::textMain();
+    const Color dim = theme::textDim();
+    const Color goldHi = theme::gold();
+    const float panelX = 320.0f, panelW = 640.0f, padX = 26.0f;
+
+    const int rows = std::max(1, remoteSeatCount_ > 0 ? remoteSeatCount_ : state_.seatCount);
+    const float seatsH = 44.0f + rows * 42.0f;
+    const float y = 140.0f;
+    px::panel(px::Rect{panelX, y, panelW, seatsH}, theme::panel(), theme::panelEdge());
+    px::label("players", px::Rect{panelX + padX, y + 10.0f, 300, 24}, 16, dim);
+    for (int s = 0; s < rows; ++s) {
+        const float ry = y + 44.0f + s * 42.0f;
+        const bool occupied =
+            s < static_cast<int>(remoteOccupied_.size()) && remoteOccupied_[static_cast<size_t>(s)] != 0;
+        const bool mine = s == state_.localSeat;
+        const Color dot = occupied ? theme::green() : Color{goldHi.r, goldHi.g, goldHi.b, 90};
+        DrawCircle(static_cast<int>(panelX + padX + 8.0f), static_cast<int>(ry + 15.0f), 7.0f,
+                   dot);
+        std::string label = mine ? i18n::t("seatYou")
+                                 : occupied ? i18n::t("seatFriend") : i18n::t("seatOpen");
+        px::rawLabel(label, px::Rect{panelX + padX + 28.0f, ry + 4.0f, 320, 24}, 19,
+                     mine ? goldHi : occupied ? cream : dim);
+    }
+
+    const bool connected =
+        mode_ == NetMode::JoinTcp ? (joinTcp_ && joinTcp_->connected())
+#ifdef PLATFORM_ANDROID
+                                  : (joinBt_ && joinBt_->connected());
+#else
+                                  : false;
+#endif
+    px::label(connected ? "lobbyWaitingHost" : "reconnecting",
+              px::Rect{320, y + seatsH + 22.0f, 640, 26}, 18,
+              connected ? dim : theme::red(), px::Align::Center);
+    px::button(hits_, "btn-leave-lobby", px::Rect{440, y + seatsH + 64.0f, 400, 52},
+               "game_leave", true, 20);
+}
+
+// Join screen (local only — nothing is sent until CONNECT): address field,
+// LAN tables from UDP discovery, Bluetooth paired devices (Android), QR scan.
+void App::drawJoin() {
+    drawSuitGhost("\xe2\x99\xa5", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 13.0f);
+    drawScreenHeader("joinTitle", false, true);
+
+    const Color cream = theme::textMain();
+    const Color dim = theme::textDim();
+    const Color goldHi = theme::gold();
+    const float panelX = 320.0f, panelW = 640.0f, padX = 26.0f;
+    const float now = static_cast<float>(GetTime());
+
+    px::label("joinHint", px::Rect{panelX, 96.0f, panelW, 26}, 17, dim);
+    px::label("joinAddress", px::Rect{panelX, 128.0f, 300, 24}, 16, goldHi);
+
+    // ---- address field ---------------------------------------------------------
+    const float fieldY = 156.0f, fieldH = 56.0f;
+    const Rectangle field{panelX, fieldY, panelW, fieldH};
+    px::rounded(field, 14.0f, Color{5, 22, 22, 190});
+    px::roundedOutline(field, 14.0f, 1.5f,
+                       joinFocus_ ? goldHi : Color{goldHi.r, goldHi.g, goldHi.b, 120});
+    const std::string shown = joinText_.empty() ? std::string("192.168.1.4") : joinText_;
+    const Color shownColor = joinText_.empty() ? Color{dim.r, dim.g, dim.b, 150} : cream;
+    i18n::drawRaw(shown, field.x + padX, field.y + fieldH * 0.5f - 13.0f, 24, shownColor);
+    if (joinFocus_ && static_cast<int>(now * 2.0f) % 2 == 0) {
+        const float cx = field.x + padX + i18n::widthRaw(shown, 24) + 3.0f;
+        DrawRectangleRec(Rectangle{cx, field.y + 14.0f, 2.5f, fieldH - 28.0f}, goldHi);
+    }
+    hits_.add("btn-join-field", px::Rect{field.x, field.y, field.width, field.height});
+    if (joinFocus_) {
+        px::button(hits_, "btn-join-paste", px::Rect{field.x + field.width - 148.0f, field.y + 11.0f, 66, 34},
+                   "paste", true, 15);
+        if (!joinText_.empty())
+            px::button(hits_, "btn-join-clear", px::Rect{field.x + field.width - 70.0f, field.y + 11.0f, 44, 34},
+                       "x", true, 16);
+    }
+
+    // ---- connect row -------------------------------------------------------------
+    const float btnY = fieldY + fieldH + 16.0f;
+#ifdef PLATFORM_ANDROID
+    px::button(hits_, "btn-join-scan", px::Rect{panelX, btnY, 300, 52}, "joinScan", true, 19);
+    px::button(hits_, "btn-join-connect", px::Rect{panelX + 324.0f, btnY, 316, 52},
+               "joinConnect", true, 19);
+#else
+    px::button(hits_, "btn-join-connect", px::Rect{panelX, btnY, panelW, 52}, "joinConnect",
+               true, 19);
+#endif
+    float statusY = btnY + 62.0f;
+    if (!joinStatus_.empty())
+        px::rawLabel(joinStatus_, px::Rect{panelX, statusY, panelW, 24}, 16,
+                     theme::gold(), px::Align::Center);
+    else if (mode_ != NetMode::Local)
+        px::label("joinConnecting", px::Rect{panelX, statusY, panelW, 24}, 16, dim,
+                  px::Align::Center);
+    statusY += 30.0f;
+
+    // ---- LAN tables ---------------------------------------------------------------
+    {
+        const float panelH = 52.0f + (joinTables_.empty()
+                                          ? 34.0f
+                                          : std::min<std::size_t>(joinTables_.size(), 3) * 42.0f);
+        px::panel(px::Rect{panelX, statusY, panelW, panelH}, theme::panel(),
+                  theme::panelEdge());
+        px::label("tablesTitle", px::Rect{panelX + padX, statusY + 12.0f, 400, 24}, 17,
+                  goldHi);
+        if (joinTables_.empty()) {
+            const int dots = 1 + static_cast<int>(now * 2.0f) % 3;
+            px::rawLabel(i18n::t("scanning") + std::string(static_cast<size_t>(dots), '.'),
+                         px::Rect{panelX + padX, statusY + 54.0f, 400, 24}, 16, dim);
+        } else {
+            const size_t n = std::min<std::size_t>(joinTables_.size(), 3);
+            for (size_t i = 0; i < n; ++i) {
+                const DiscoveredTable& t = joinTables_[i];
+                const float ry = statusY + 48.0f + i * 42.0f;
+                const std::string right = t.host + ":" + numberText(t.port);
+                px::rawLabel(t.name.empty() ? i18n::t("tablesTitle") : t.name,
+                            px::Rect{panelX + padX, ry + 4.0f, 360, 24}, 18, cream);
+                i18n::drawRaw(right, panelX + panelW - padX - i18n::widthRaw(right, 18),
+                              ry + 6.0f, 18, goldHi);
+                hits_.add("join-table-" + std::to_string(i),
+                          px::Rect{panelX, ry - 4.0f, panelW, 40});
+            }
+        }
+        statusY += panelH + 14.0f;
+    }
+
+#ifdef PLATFORM_ANDROID
+    // ---- Bluetooth paired devices ---------------------------------------------------
+    {
+        const size_t n = std::min<std::size_t>(btDevices_.size(), 3);
+        const float panelH = 52.0f + (btDevices_.empty() ? 34.0f : n * 42.0f);
+        if (statusY + panelH <= 712.0f) {
+            px::panel(px::Rect{panelX, statusY, panelW, panelH}, theme::panel(),
+                      theme::panelEdge());
+            px::label("btDevices", px::Rect{panelX + padX, statusY + 12.0f, 400, 24}, 17,
+                      goldHi);
+            if (btDevices_.empty()) {
+                px::label("btNone", px::Rect{panelX + padX, statusY + 54.0f, 400, 24}, 16,
+                          dim);
+            } else {
+                for (size_t i = 0; i < n; ++i) {
+                    const float ry = statusY + 48.0f + i * 42.0f;
+                    px::rawLabel(btDevices_[i].first,
+                                px::Rect{panelX + padX, ry + 4.0f, 360, 24}, 18, cream);
+                    i18n::drawRaw(btDevices_[i].second,
+                                  panelX + panelW - padX -
+                                      i18n::widthRaw(btDevices_[i].second, 16),
+                                  ry + 7.0f, 16, dim);
+                    hits_.add("join-bt-" + std::to_string(i),
+                              px::Rect{panelX, ry - 4.0f, panelW, 40});
+                }
+            }
+        }
+    }
+#endif
+
+    // ---- typed input (desktop keyboard + Android IME queue) -------------------------
+    if (joinFocus_) {
+        for (int iter = 0; iter < 32; ++iter) {
+            const int cp = nextTypedChar();
+            if (cp == 0) break;
+            if (cp == '\b' || cp == 127) {
+                if (!joinText_.empty()) joinText_.pop_back();
+            } else if (cp == '\n' || cp == '\r') {
+                connectJoinText();
+                break;
+            } else if (cp >= 32 && cp < 127 && joinText_.size() < 40) {
+                joinText_.push_back(static_cast<char>(cp));
+            }
+        }
+    }
+}
+
 
 // --------------------------------------------------------------- gameplay --
 
 void App::drawGameplay() {
     // ---- the mockup table --------------------------------------------
     px::GameplayView view;
+    const int mine = state_.localSeat;
+    const int seatTotal = std::max(1, state_.seatCount);
+    auto mineAt = [&](const std::vector<int>& v) {
+        return (mine >= 0 && mine < static_cast<int>(v.size()))
+                   ? v[static_cast<size_t>(mine)]
+                   : 0;
+    };
     view.roundNo = state_.roundNo;
     view.roundsTotal = kRoundsPerMatch;
-    view.wins = state_.roundWins.empty() ? 0 : state_.roundWins[0];
-    view.stake = settings_.stake;
-    view.coins = state_.coins.empty() ? 0 : state_.coins[0];
+    view.wins = mineAt(state_.roundWins);
+    view.stake = state_.stake;
+    view.coins = mineAt(state_.coins);
     view.seatCount = state_.seatCount;
 
+    // View slots rotate so the local seat is always at the bottom (slot 0);
+    // slot i shows absolute seat (mine + i) % seatCount.
     static const char kAvatars[4] = {'Y', 'W', 'N', 'E'};
-    for (int seat = 0; seat < 4; ++seat) {
-        px::SeatView& s = view.seats[seat];
-        s.name = seat == 0 ? i18n::t("seat_you") : i18n::t(kSeatKeys[seat]);
-        s.initial = kAvatars[seat];
-        s.cards = seat == 0 ? static_cast<int>(state_.hand.size())
+    for (int slot = 0; slot < 4; ++slot) {
+        const int seat = (mine + slot) % seatTotal;
+        px::SeatView& s = view.seats[slot];
+        s.name = slot == 0 ? i18n::t("seat_you") : i18n::t(kSeatKeys[seat & 3]);
+        s.initial = kAvatars[seat & 3];
+        s.cards = slot == 0 ? static_cast<int>(state_.hand.size())
                             : (seat < static_cast<int>(state_.counts.size())
                                    ? state_.counts[static_cast<size_t>(seat)]
                                    : 0);
@@ -2123,7 +2698,11 @@ void App::drawGameplay() {
                         p < wins, theme::gold());
             }
         }
-        px::button(hits_, "btn-nextround", px::Rect{500, 390, 280, 54}, "game_next_round");
+        if (mode_ == NetMode::Local || mode_ == NetMode::Host)
+            px::button(hits_, "btn-nextround", px::Rect{500, 390, 280, 54}, "game_next_round");
+        else
+            px::label("lobbyWaitingHost", px::Rect{340, 392, 600, 26}, 17, theme::textDim(),
+                      px::Align::Center);
     }
 
     // ---- the leave modal ---------------------------------------------
@@ -2156,83 +2735,96 @@ void App::drawMatchOver() {
             nx += 180.0f;
         }
     }
-    int wallet = state_.coins.empty() ? 0 : state_.coins[0];
+    const int mine = state_.localSeat;
+    int wallet = (mine >= 0 && mine < static_cast<int>(state_.coins.size()))
+                     ? state_.coins[static_cast<size_t>(mine)]
+                     : 0;
     px::labelThen("game_coins", ": " + numberText(wallet), px::Rect{270, 340, 740, 36}, 28,
                   theme::gold(), px::Align::Center);
     px::labelThen("game_points", ": " + numberText(stats_.wins), px::Rect{270, 385, 740, 36},
                   26, theme::textDim(), px::Align::Center);
 
-    px::button(hits_, "btn-newmatch", px::Rect{250, 540, 260, 74}, "game_new_match", true, 26);
+    if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt)
+        px::label("lobbyWaitingHost", px::Rect{250, 556, 260, 30}, 17, theme::textDim(),
+                  px::Align::Center);
+    else
+        px::button(hits_, "btn-newmatch", px::Rect{250, 540, 260, 74}, "game_new_match", true, 26);
     px::button(hits_, "btn-stats", px::Rect{530, 540, 240, 74}, "home_stats", true, 26);
     px::button(hits_, "btn-home", px::Rect{790, 540, 240, 74}, "game_home", true, 26);
 }
 
 // ----------------------------------------------------------------- actions --
 
-void App::startMatch() {
-    std::vector<SeatConfig> seats;
-    seats.push_back(SeatConfig{true, AiLevel::Default});
-    for (int i = 1; i < lobbySeats_; ++i) {
-        AiLevel level = settings_.aiLevel == 1 ? AiLevel::MonteCarlo : AiLevel::Default;
-        seats.push_back(SeatConfig{false, level});
+// Every transport (local room, host worker, TCP/Bluetooth join) funnels
+// the local seat's events here, on the render thread: mirror update,
+// sounds, fly animation and stats persistence.
+void App::onRoomEvent(const Event& ev) {
+    const int me = state_.localSeat;
+    const bool wasMyTurn = state_.ourTurn();
+    state_.apply(ev);
+    if (ev.type == "deal") sound::playVariation("card_deal", 3);
+    else if (ev.type == "maal_set") sound::play("trump_picked");
+    else if (ev.type == "turn_start") {
+        // The room re-emits turn_start while waiting: only react to the
+        // moment the turn actually becomes ours.
+        if (ev.number == me && !wasMyTurn) {
+            sound::play("your_turn");
+#ifdef PLATFORM_ANDROID
+            android::vibrate(12);
+#endif
+        }
     }
-    room_.setSeats(seats);
-    room_.setHandler(0, [this](const Event& ev) {
-        state_.apply(ev);
-        if (ev.type == "deal") sound::playVariation("card_deal", 3);
-        else if (ev.type == "maal_set") sound::play("trump_picked");
-        else if (ev.type == "turn_start") {
-            if (ev.number == 0) sound::play("your_turn");
+    else if (ev.type == "card_drawn") sound::playVariation("card_deal", 3);
+    else if (ev.type == "card_discarded") sound::playVariation("card_play", 3);
+    else if (ev.type == "stock_reshuffled") sound::play("shuffle");
+    else if (ev.type == "declared") sound::play("trick_win");
+    else if (ev.type == "round_over") {
+        if (ev.number >= 0) sound::play(ev.number == me ? "round_win" : "round_lose");
+    }
+    else if (ev.type == "match_over") {
+        if (!ev.seats.empty()) {
+            const bool won =
+                std::find(ev.seats.begin(), ev.seats.end(), me) != ev.seats.end();
+            sound::play(won ? "match_win" : "match_lose");
+#ifdef PLATFORM_ANDROID
+            if (won) android::vibrate(70);
+#endif
         }
-        else if (ev.type == "card_drawn") sound::playVariation("card_deal", 3);
-        else if (ev.type == "card_discarded") sound::playVariation("card_play", 3);
-        else if (ev.type == "stock_reshuffled") sound::play("shuffle");
-        else if (ev.type == "declared") sound::play("trick_win");
-        else if (ev.type == "round_over") {
-            if (ev.number >= 0) sound::play(ev.number == 0 ? "round_win" : "round_lose");
-        }
-        else if (ev.type == "match_over") {
-            if (!ev.seats.empty()) {
-                bool won = std::find(ev.seats.begin(), ev.seats.end(), 0) != ev.seats.end();
-                sound::play(won ? "match_win" : "match_lose");
-            }
-        }
-        else if (ev.type == "coins") sound::play("ten_captured");
-        else if (ev.type == "error") sound::play("error");
-        if (ev.type == "coins") {
-            stats_.coins = ev.number;
-            statsStore_.save(stats_);
-        }
-        if (ev.type == "match_over") scene_ = Scene::MatchOver;
-        if (ev.type == "card_drawn" && ev.seat == 0 && !ev.cards.empty()) {
-            // the new card flies from the stock into the fan
-            flyIndex_ = static_cast<int>(state_.hand.size()) - 1;
-            flyCard_ = state_.hand.back();
-            flyIsDraw_ = true;
-            flyFrom_ = Vector2{342.0f, 374.0f};
-            fly_.start(0.0f, 1.0f, 0.32f / std::max(0.25f, settings_.speed));
-        }
-        if (ev.type == "card_discarded" && ev.seat == 0 && !ev.cards.empty()) {
-            // the discarded card flies onto the discard pile; flyFrom_ was
-            // captured by discardCard() before the card left the hand
-            flyIndex_ = -1;
-            flyCard_ = Card{ev.cards.back().rank, ev.cards.back().suit};
-            flyIsDraw_ = false;
-            fly_.start(0.0f, 1.0f, 0.26f / std::max(0.25f, settings_.speed));
-        }
-        if (ev.type == "match_over") {
+    }
+    else if (ev.type == "coins") sound::play("ten_captured");
+    else if (ev.type == "error") sound::play("error");
+
+    if (ev.type == "match_start") {
+        matchOverPending_ = false;
+        if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt)
+            walletBeforeMatch_ = stats_.coins;
+        scene_ = Scene::Gameplay;
+    }
+    if (ev.type == "match_over") {
+        scene_ = Scene::MatchOver;
+        matchOverPending_ = true;  // the record is written on the coins event
+    }
+    if (ev.type == "coins") {
+        // `number` is this seat's final wallet (per-seat coins events).
+        stats_.coins = ev.number;
+        statsStore_.save(stats_);
+        if (matchOverPending_) {
+            matchOverPending_ = false;
             stats_.matches += 1;
             stats_.rounds += kRoundsPerMatch;
-            int wins = state_.roundWins.empty() ? 0 : state_.roundWins[0];
+            const int wins =
+                (me >= 0 && me < static_cast<int>(state_.roundWins.size()))
+                    ? state_.roundWins[static_cast<size_t>(me)]
+                    : 0;
             stats_.wins += wins;
             MatchRecord rec;
             rec.result = state_.matchWinners.empty()
                              ? "none"
-                             : (std::find(state_.matchWinners.begin(), state_.matchWinners.end(), 0) !=
-                                        state_.matchWinners.end()
+                             : (std::find(state_.matchWinners.begin(), state_.matchWinners.end(),
+                                          me) != state_.matchWinners.end()
                                     ? "win"
                                     : "lose");
-            rec.stake = settings_.stake;
+            rec.stake = state_.stake;
             rec.roundWins = wins;
             rec.coins = stats_.coins;
             rec.seats = state_.seatCount;
@@ -2246,11 +2838,234 @@ void App::startMatch() {
             if (stats_.history.size() > 20) stats_.history.erase(stats_.history.begin());
             statsStore_.save(stats_);
         }
-    });
+    }
+    if (ev.type == "card_drawn" && ev.seat == me && !ev.cards.empty() && !state_.hand.empty()) {
+        // the new card flies from the stock into the fan
+        flyIndex_ = static_cast<int>(state_.hand.size()) - 1;
+        flyCard_ = state_.hand.back();
+        flyIsDraw_ = true;
+        flyFrom_ = Vector2{342.0f, 374.0f};
+        fly_.start(0.0f, 1.0f, 0.32f / std::max(0.25f, settings_.speed));
+    }
+    if (ev.type == "card_discarded" && ev.seat == me && !ev.cards.empty()) {
+        // the discarded card flies onto the discard pile; flyFrom_ was
+        // captured by discardCard() before the card left the hand
+        flyIndex_ = -1;
+        flyCard_ = Card{ev.cards.back().rank, ev.cards.back().suit};
+        flyIsDraw_ = false;
+        fly_.start(0.0f, 1.0f, 0.26f / std::max(0.25f, settings_.speed));
+    }
+}
+
+void App::sendCommand(const Command& cmd) {
+    switch (mode_) {
+        case NetMode::Local: transport_.send(cmd); break;
+        case NetMode::Host:
+            if (host_) host_->submit(cmd);
+            break;
+        case NetMode::JoinTcp:
+            if (joinTcp_) joinTcp_->sendCommand(cmd);
+            break;
+        case NetMode::JoinBt:
+#ifdef PLATFORM_ANDROID
+            if (joinBt_) joinBt_->sendCommand(cmd);
+#endif
+            break;
+    }
+}
+
+void App::startHosting(bool useBt) {
+    disconnectJoin();
+    stopHosting();
+#ifdef PLATFORM_ANDROID
+    if (useBt) {
+        if (!android::bluetoothAvailable()) {
+            showToast(i18n::t("btUnavailable"));
+            return;
+        }
+        if (!android::bluetoothPermissionsGranted()) {
+            android::requestBluetoothPermissions();
+            showToast(i18n::t("btPermHint"));
+            return;
+        }
+    }
+#else
+    if (useBt) {
+        showToast(i18n::t("btUnavailable"));
+        return;
+    }
+#endif
+    hostUseBt_ = useBt;
+    host_ = std::make_unique<HostLink>();
+    const int playouts = std::max(30, static_cast<int>(kMcPlayouts * settings_.speed));
+    host_->start(lobbySeats_, settings_.stake, playouts, settings_.speed, verbose_,
+                 stats_.coins, !useBt, hostTcpPort_, useBt);
+    mode_ = NetMode::Host;
+    state_.localSeat = 0;
+    state_.reset();
+    scene_ = Scene::Lobby;
+#ifdef PLATFORM_ANDROID
+    if (!notifAsked_) {
+        notifAsked_ = true;
+        android::requestNotificationPermission();
+    }
+    android::startHostService();
+#endif
+    if (!useBt && host_->snapshot().tcpFailed) showToast(i18n::t("hostPortFailed"));
+}
+
+void App::stopHosting() {
+    host_.reset();  // ~HostLink stops its worker thread and transports
+    if (mode_ == NetMode::Host) mode_ = NetMode::Local;
+#ifdef PLATFORM_ANDROID
+    android::stopHostService();
+#endif
+}
+
+void App::connectJoin(const std::string& host, int port) {
+    stopHosting();
+    disconnectJoin();
+    mode_ = NetMode::JoinTcp;
+    joinHost_ = host;
+    joinPort_ = port;
+    joinTcp_ = std::make_unique<TcpJoinLink>(host, port);
+    joinTcp_->start();
+    joinStatus_ = i18n::t("joinConnecting");
+    reconnectT_ = 0.0f;
+}
+
+void App::connectJoinText() {
+    const std::string cleaned = cleanJoinAddress(joinText_);
+    JoinTarget target;
+    if (!parseJoinTarget(cleaned, 8081, localJoinIp(), target)) {
+        showToast(i18n::t("joinBad"));
+        return;
+    }
+    scene_ = Scene::Join;
+    connectJoin(target.ip, target.port);
+}
+
+void App::disconnectJoin() {
+    joinTcp_.reset();
+#ifdef PLATFORM_ANDROID
+    joinBt_.reset();
+#endif
+    if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt) mode_ = NetMode::Local;
+    remoteOccupied_.clear();
+    remoteSeatCount_ = 0;
+    remoteStarted_ = false;
+    state_.localSeat = 0;
+    state_.reset();
+}
+
+void App::handleJoinPayload(const std::string& text) {
+    const std::string type = messageType(text);
+    if (type == "welcome") {
+        const json::Value root = json::parse(text);
+        const int seat = root.get("seat").asInt(-1);
+        if (seat < 0) {
+            showToast(i18n::t("tableFull"));
+            disconnectJoin();
+            scene_ = Scene::Join;
+            return;
+        }
+        remoteSeatCount_ = root.get("seatCount").asInt(state_.seatCount);
+        state_.reset();
+        state_.localSeat = seat;
+        state_.seatCount = remoteSeatCount_;
+        state_.coins.assign(static_cast<size_t>(std::max(0, remoteSeatCount_)), 0);
+        if (seat >= 0 && seat < static_cast<int>(state_.coins.size()))
+            state_.coins[static_cast<size_t>(seat)] = stats_.coins;
+        state_.stake = root.get("stake").asInt(state_.stake);
+        walletBeforeMatch_ = stats_.coins;
+        matchOverPending_ = false;
+        joinStatus_.clear();
+        scene_ = Scene::Lobby;
+        return;
+    }
+    if (type == "seats") {
+        const json::Value root = json::parse(text);
+        remoteOccupied_.clear();
+        for (const json::Value& v : root.get("occupied").asArray())
+            remoteOccupied_.push_back(v.asInt(0));
+        remoteSeatCount_ = root.get("seatCount").asInt(remoteSeatCount_);
+        remoteStarted_ = root.get("started").asInt(0) != 0;
+        if (remoteSeatCount_ > 0) state_.seatCount = remoteSeatCount_;
+        return;
+    }
+    if (type == "state") {
+        std::string snap;
+        if (parseSnapshotMessage(text, snap)) {
+            state_.applySnapshot(snap);
+            if (state_.localSeat >= 0 &&
+                state_.localSeat < static_cast<int>(state_.coins.size()))
+                walletBeforeMatch_ = state_.coins[static_cast<size_t>(state_.localSeat)];
+            scene_ = Scene::Gameplay;
+        }
+        return;
+    }
+    Event ev;
+    if (parseEventMessage(text, ev)) onRoomEvent(ev);
+}
+
+void App::pollJoin(float dt) {
+    std::vector<TransportEvent> events;
+    bool connected = false;
+    if (mode_ == NetMode::JoinTcp && joinTcp_) {
+        events = joinTcp_->drain();
+        connected = joinTcp_->connected();
+    }
+#ifdef PLATFORM_ANDROID
+    else if (mode_ == NetMode::JoinBt && joinBt_) {
+        events = joinBt_->drain();
+        connected = joinBt_->connected();
+    }
+#endif
+    for (auto& ev : events) {
+        if (ev.kind == TransportEventKind::Connected) {
+            joinStatus_ = i18n::t("joinConnecting");
+            reconnectT_ = 0.0f;
+            if (mode_ == NetMode::JoinTcp && joinTcp_)
+                joinTcp_->sendText(helloMessage(stats_.coins));
+#ifdef PLATFORM_ANDROID
+            else if (mode_ == NetMode::JoinBt && joinBt_)
+                joinBt_->sendText(helloMessage(stats_.coins));
+#endif
+        } else if (ev.kind == TransportEventKind::Message) {
+            handleJoinPayload(ev.text);
+        }
+    }
+    if (!connected) {
+        reconnectT_ -= dt;
+        if (reconnectT_ <= 0.0f) {
+            reconnectT_ = 1.5f;
+            if (mode_ == NetMode::JoinTcp && joinTcp_) {
+                joinTcp_->stop();
+                joinTcp_->start();
+            }
+        }
+    } else {
+        reconnectT_ = 0.0f;
+    }
+}
+
+void App::startMatch() {
+    std::vector<SeatConfig> seats;
+    seats.push_back(SeatConfig{true, AiLevel::Default});
+    for (int i = 1; i < lobbySeats_; ++i) {
+        AiLevel level = settings_.aiLevel == 1 ? AiLevel::MonteCarlo : AiLevel::Default;
+        seats.push_back(SeatConfig{false, level});
+    }
+    room_.setSeats(seats);
+    room_.setHostSeat(0);
+    room_.setHandler(0, [this](const Event& ev) { onRoomEvent(ev); });
     room_.setStake(settings_.stake);
     walletBeforeMatch_ = stats_.coins;
     room_.setHumanCoins(stats_.coins);
+    state_.localSeat = 0;
     state_.reset();
+    state_.coins.assign(seats.size(), 0);
+    state_.coins[0] = stats_.coins;
     showDeclare_ = false;
 
     Command cmd;
@@ -2264,17 +3079,17 @@ void App::startMatch() {
 void App::nextRound() {
     Command cmd;
     cmd.type = "next_round";
-    cmd.seat = 0;
-    transport_.send(cmd);
+    cmd.seat = state_.localSeat;
+    sendCommand(cmd);
 }
 
 void App::declareWithPlan(int index) {
     if (index < 0 || index >= static_cast<int>(state_.plans.size())) return;
     Command cmd;
     cmd.type = "declare";
-    cmd.seat = 0;
+    cmd.seat = state_.localSeat;
     cmd.plan = state_.plans[static_cast<size_t>(index)];
-    transport_.send(cmd);
+    sendCommand(cmd);
     showDeclare_ = false;
 }
 
@@ -2288,9 +3103,9 @@ void App::discardCard(int index) {
     }
     Command cmd;
     cmd.type = "discard";
-    cmd.seat = 0;
+    cmd.seat = state_.localSeat;
     cmd.cardIndex = index;
-    transport_.send(cmd);
+    sendCommand(cmd);
     state_.selected = -1;
 }
 
@@ -2306,6 +3121,12 @@ void App::onCardClick(int index) {
 }
 
 void App::onClick(const std::string& id) {
+    // Clicking away from the Join address field drops its focus (the IME
+    // keyboard follows via the wantKeyboard sync in update()).
+    if (joinFocus_ && id != "btn-join-field" && id != "btn-join-clear" &&
+        id != "btn-join-paste")
+        joinFocus_ = false;
+
     if (id == "btn-back" || id == "btn-home") sound::play("ui_back");
     else if (id == "btn-music" || id == "btn-sfx" ||
              id.rfind("btn-language", 0) == 0 || id.rfind("btn-speed-", 0) == 0 ||
@@ -2325,7 +3146,102 @@ void App::onClick(const std::string& id) {
         return;
     }
     if (id == "btn-back") {
-        scene_ = scene_ == Scene::Profile ? profileReturn_ : Scene::Home;
+        if (scene_ == Scene::Lobby && mode_ == NetMode::Host) {
+            stopHosting();
+            scene_ = Scene::Home;
+        } else if (scene_ == Scene::Lobby &&
+                   (mode_ == NetMode::JoinTcp ||
+                    mode_ == NetMode::JoinBt)) {
+            disconnectJoin();
+            scene_ = Scene::Join;
+        } else if (scene_ == Scene::Join) {
+            disconnectJoin();
+            scene_ = Scene::Home;
+        } else {
+            scene_ = scene_ == Scene::Profile ? profileReturn_ : Scene::Home;
+        }
+        return;
+    }
+
+    // ---- multiplayer entry points -------------------------------------------
+    if (id == "btn-multi") { mpOpen_ = true; return; }
+    if (id == "btn-mp-back") { mpOpen_ = false; return; }
+    if (id == "btn-host") { mpOpen_ = false; startHosting(false); return; }
+    if (id == "btn-bt-host") { mpOpen_ = false; startHosting(true); return; }
+    if (id == "btn-join-open") {
+        mpOpen_ = false;
+        mode_ = NetMode::Local;
+        scene_ = Scene::Join;
+        joinFocus_ = true;
+        return;
+    }
+    if (id == "btn-join-connect") { connectJoinText(); return; }
+    if (id == "btn-join-field") { joinFocus_ = true; return; }
+    if (id == "btn-join-clear") { joinText_.clear(); return; }
+    if (id == "btn-join-paste") {
+        std::string pasted;
+#ifdef PLATFORM_ANDROID
+        android::getClipboardText(pasted);
+#else
+        if (const char* clip = GetClipboardText()) pasted = clip;
+#endif
+        if (!pasted.empty()) {
+            joinText_ = cleanJoinAddress(pasted);
+            if (joinText_.size() > 40) joinText_.resize(40);
+        }
+        return;
+    }
+#ifdef PLATFORM_ANDROID
+    if (id == "btn-join-scan") {
+        if (!android::startQrScan()) showToast(i18n::t("scanUnsupported"));
+        return;
+    }
+    if (id.rfind("join-bt-", 0) == 0) {
+        const int idx = std::atoi(id.c_str() + 8);
+        if (idx < 0 || idx >= static_cast<int>(btDevices_.size())) return;
+        if (!android::bluetoothPermissionsGranted()) {
+            android::requestBluetoothPermissions();
+            showToast(i18n::t("btPermHint"));
+            return;
+        }
+        const std::string addr = btDevices_[static_cast<size_t>(idx)].second;
+        stopHosting();
+        disconnectJoin();
+        mode_ = NetMode::JoinBt;
+        joinBt_ = std::make_unique<BtJoinLink>(addr);
+        if (!joinBt_->start()) {
+            showToast(i18n::t("joinBad"));
+            joinBt_.reset();
+            mode_ = NetMode::Local;
+            return;
+        }
+        joinStatus_ = i18n::t("joinConnecting");
+        return;
+    }
+#endif
+    if (id.rfind("join-table-", 0) == 0) {
+        const int idx = std::atoi(id.c_str() + 11);
+        if (idx >= 0 && idx < static_cast<int>(joinTables_.size())) {
+            const DiscoveredTable& t = joinTables_[static_cast<size_t>(idx)];
+            connectJoin(t.host, t.port);
+        }
+        return;
+    }
+    if (id == "btn-copy-ip") {
+        const std::string ip = host_ ? host_->ip() : std::string();
+        if (!ip.empty()) {
+#ifdef PLATFORM_ANDROID
+            android::setClipboardText(ip);
+#else
+            SetClipboardText(ip.c_str());
+#endif
+            showToast(i18n::t("copied"));
+        }
+        return;
+    }
+    if (id == "btn-leave-lobby") {
+        disconnectJoin();
+        scene_ = Scene::Join;
         return;
     }
 
@@ -2414,26 +3330,49 @@ void App::onClick(const std::string& id) {
 
     if (id.rfind("btn-table-", 0) == 0) {
         lobbySeats_ = std::max(2, std::min(4, std::atoi(id.c_str() + 10)));
+        if (mode_ == NetMode::Host && host_) {
+            // Resizing a hosted table restarts the listener — only safe
+            // before anyone joined and before the match starts.
+            const LobbySnap snap = host_->snapshot();
+            int joined = 0;
+            for (int o : snap.occupied) joined += o;
+            if (snap.started || joined > 1)
+                lobbySeats_ = snap.seatCount;
+            else
+                startHosting(hostUseBt_);
+        }
         return;
     }
-    if (id == "btn-lobby-start") { startMatch(); return; }
+    if (id == "btn-lobby-start") {
+        if (mode_ == NetMode::Host) {
+            if (host_) {
+                state_.coins.assign(static_cast<size_t>(std::max(0, lobbySeats_)), 0);
+                state_.coins[0] = stats_.coins;
+                walletBeforeMatch_ = stats_.coins;
+                host_->startMatch(seed_, settings_.aiLevel, stats_.coins);
+            }
+        } else if (mode_ == NetMode::Local) {
+            startMatch();
+        }
+        return;
+    }
 
     if (id == "btn-draw") {
         if (state_.phase != Phase::AwaitDraw) return;
         Command cmd;
         cmd.type = "draw";
-        cmd.seat = 0;
+        cmd.seat = state_.localSeat;
         cmd.fromDiscard = false;
-        transport_.send(cmd);
+        sendCommand(cmd);
         return;
     }
     if (id == "btn-take-discard") {
         if (state_.phase != Phase::AwaitDraw) return;
         Command cmd;
         cmd.type = "draw";
-        cmd.seat = 0;
+        cmd.seat = state_.localSeat;
         cmd.fromDiscard = true;
-        transport_.send(cmd);
+        sendCommand(cmd);
         return;
     }
     if (id == "btn-declare") {
@@ -2454,11 +3393,33 @@ void App::onClick(const std::string& id) {
         return;
     }
     if (id == "btn-leave") { leaveModal_ = true; return; }
-    if (id == "btn-leave-yes") { leaveModal_ = false; scene_ = Scene::Home; return; }
+    if (id == "btn-leave-yes") {
+        leaveModal_ = false;
+        if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt)
+            disconnectJoin();
+        else if (mode_ == NetMode::Host)
+            stopHosting();
+        scene_ = Scene::Home;
+        return;
+    }
     if (id == "btn-leave-no") { leaveModal_ = false; return; }
     if (id == "btn-nextround") { nextRound(); return; }
-    if (id == "btn-newmatch") { startMatch(); return; }
-    if (id == "btn-home") { scene_ = Scene::Home; return; }
+    if (id == "btn-newmatch") {
+        if (mode_ == NetMode::Host) {
+            if (host_) host_->startMatch(seed_, settings_.aiLevel, stats_.coins);
+        } else if (mode_ == NetMode::Local) {
+            startMatch();
+        }
+        return;
+    }
+    if (id == "btn-home") {
+        if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt)
+            disconnectJoin();
+        else if (mode_ == NetMode::Host)
+            stopHosting();
+        scene_ = Scene::Home;
+        return;
+    }
 }
 
 }  // namespace dash

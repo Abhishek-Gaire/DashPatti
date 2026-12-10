@@ -11,9 +11,10 @@ namespace dash {
 
 enum class Phase { Idle, AwaitDraw, AwaitDiscard, AwaitRoundNext, RoundOver, MatchOver };
 
-// The client's mirror of the room state.  It only ever holds the human
+// The client's mirror of the room state.  It only ever holds the local
 // seat's own cards - the other seats are counts.
 struct ClientState {
+    int localSeat = 0;  // our seat at the table (0 for local play)
     std::vector<Card> hand;
     std::vector<int> counts;
     std::vector<Card> discardPile;  // newest first
@@ -45,9 +46,12 @@ struct ClientState {
 
     void reset();
     void apply(const Event& ev);
+    // Rebuild the full mirror from a host catch-up snapshot (wire.cpp):
+    // used when joining (or rejoining) a match already in progress.
+    void applySnapshot(const std::string& json);
     void tick(float dt);
 
-    bool ourTurn() const { return currentSeat == 0; }
+    bool ourTurn() const { return currentSeat == localSeat; }
     bool mustDraw() const { return phase == Phase::AwaitDraw; }
     bool mustDiscard() const { return phase == Phase::AwaitDiscard; }
     void refreshDeclaration();

@@ -1,11 +1,15 @@
 #pragma once
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "anim.hpp"
 #include "client_state.hpp"
 #include "core/ai.hpp"
+#include "net/discovery.hpp"
 #include "net/game_room.hpp"
+#include "net_link.hpp"
 #include "net/loopback_transport.hpp"
 #include "net/settings_store.hpp"
 #include "net/stats_store.hpp"
@@ -14,7 +18,7 @@
 
 namespace dash {
 
-enum class Scene { Home, Settings, Stats, HowTo, Lobby, Gameplay, MatchOver, Profile };
+enum class Scene { Home, Settings, Stats, HowTo, Lobby, Gameplay, MatchOver, Profile, Join };
 
 // The raylib client: one window, a fixed 1280x720 design space and a scene
 // per screen.
@@ -26,6 +30,7 @@ public:
 
 private:
     void update(float dt);
+    void updateSafeInsets();  // Android gesture-bar/notch insets (layout.hpp)
     void draw();
     void renderSplash(float dt);
     void drawHome();
@@ -34,6 +39,9 @@ private:
     void drawProfile();
     void drawHowTo();
     void drawLobby();
+    void drawLobbyHost();
+    void drawLobbyJoin();
+    void drawJoin();
     void drawGameplay();
     void drawMatchOver();
     // Shared sub-screen chrome (Settings/Stats/How-to headers, confirm sheet).
@@ -47,6 +55,17 @@ private:
     void onCardClick(int index);
     void discardCard(int index);
     void startMatch();
+    // Multiplayer (see net_link.hpp): one event sink for every transport,
+    // and one command sender routed by mode_.
+    void onRoomEvent(const Event& ev);
+    void sendCommand(const Command& cmd);
+    void startHosting(bool useBt);
+    void stopHosting();
+    void connectJoinText();
+    void connectJoin(const std::string& host, int port);
+    void disconnectJoin();
+    void handleJoinPayload(const std::string& text);
+    void pollJoin(float dt);
     void nextRound();
     void declareWithPlan(int index);
     void saveSettings();
@@ -62,6 +81,7 @@ private:
     Scene scene_ = Scene::Home;
     Scene profileReturn_ = Scene::Home;  // where the coin chip's profile goes back to
     float homeClock_ = -1.0f;  // GetTime() when Home last became visible (fan deal-in)
+    float insetsT_ = 0.0f;     // safe-insets refresh timer (Android)
     float howtoScroll_ = 0.0f, statsScroll_ = 0.0f;    // scroll offsets (px from top)
     float howtoMax_ = 0.0f, statsMax_ = 0.0f;          // max offsets from last draw
     bool stakeDrag_ = false;                            // stake slider is being dragged
@@ -70,7 +90,42 @@ private:
     float toastUntil_ = -1.0f;
     bool dailyBonusPending_ = false;  // granted at startup; toast after the splash
     int walletBeforeMatch_ = 0;                         // coins at startMatch, for the record delta
+    bool matchOverPending_ = false;                     // record written when the coins event lands
     int lobbySeats_ = 4;
+
+    // ---- multiplayer -------------------------------------------------------
+    enum class NetMode { Local, Host, JoinTcp, JoinBt };
+    NetMode mode_ = NetMode::Local;
+    std::unique_ptr<HostLink> host_;
+    std::unique_ptr<TcpJoinLink> joinTcp_;
+#ifdef PLATFORM_ANDROID
+    std::unique_ptr<BtJoinLink> joinBt_;
+#endif
+    bool hostUseBt_ = false;
+    int hostTcpPort_ = 8081;
+    int pendingHostPort_ = 0;                   // --host-port CLI
+    std::string pendingJoin_;                   // --join CLI
+    bool mpOpen_ = false;                       // Home multiplayer overlay
+    // Join screen / remote lobby state.
+    std::string joinText_;
+    bool joinFocus_ = false;
+    bool kbShown_ = false;
+    std::string joinStatus_;
+    std::string joinHost_;
+    int joinPort_ = 8081;
+    float reconnectT_ = 0.0f;
+    std::vector<int> remoteOccupied_;
+    int remoteSeatCount_ = 0;
+    bool remoteStarted_ = false;
+    DiscoveryListener discovery_;
+    bool discoveryOn_ = false;
+    float joinRefreshT_ = 0.0f;
+    std::vector<DiscoveredTable> joinTables_;
+#ifdef PLATFORM_ANDROID
+    std::vector<std::pair<std::string, std::string>> btDevices_;  // name, address
+    float btRefreshT_ = 0.0f;
+    bool notifAsked_ = false;
+#endif
     bool verbose_ = false;
     bool quit_ = false;
     uint64_t seed_ = 0;

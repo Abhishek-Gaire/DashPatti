@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/rules.hpp"
+#include "net/json_lite.hpp"
 
 namespace dash {
 namespace {
@@ -65,6 +66,17 @@ void ClientState::refreshDeclaration() {
 }
 
 void ClientState::apply(const Event& ev) {
+    if (ev.type == "welcome") {
+        if (!ev.seats.empty()) {
+            seatCount = static_cast<int>(ev.seats.size());
+            // Keep wallets the app seeded before the match (the room only
+            // reports final balances in the coins event).
+            if (static_cast<int>(coins.size()) != seatCount)
+                coins.assign(static_cast<size_t>(seatCount), 0);
+            roundWins.assign(static_cast<size_t>(seatCount), 0);
+        }
+        return;
+    }
     if (ev.type == "deal") {
         hand.clear();
         for (const CardInfo& c : ev.cards) hand.push_back(Card{c.rank, c.suit});
@@ -85,7 +97,7 @@ void ClientState::apply(const Event& ev) {
     if (ev.type == "turn_start") {
         if (phase == Phase::AwaitRoundNext || phase == Phase::MatchOver) return;
         currentSeat = ev.number;
-        if (currentSeat == 0) {
+        if (currentSeat == localSeat) {
             phase = (static_cast<int>(hand.size()) == kCardsPerHand) ? Phase::AwaitDraw : Phase::AwaitDiscard;
         } else {
             phase = Phase::Idle;
@@ -97,7 +109,7 @@ void ClientState::apply(const Event& ev) {
         counts = ev.counts;
         stockCount = ev.number;
         if (ev.text2 == "discard" && !discardPile.empty()) discardPile.erase(discardPile.begin());
-        if (ev.seat == 0) {
+        if (ev.seat == localSeat) {
             justDrawn.clear();
             for (const CardInfo& c : ev.cards) {
                 hand.push_back(Card{c.rank, c.suit});
@@ -110,7 +122,7 @@ void ClientState::apply(const Event& ev) {
     }
     if (ev.type == "card_discarded") {
         counts = ev.counts;
-        if (ev.seat == 0 && !ev.cards.empty()) {
+        if (ev.seat == localSeat && !ev.cards.empty()) {
             const CardInfo& c = ev.cards.back();
             for (size_t i = 0; i < hand.size(); ++i) {
                 if (hand[i].rank == c.rank && hand[i].suit == c.suit) {
@@ -156,7 +168,9 @@ void ClientState::apply(const Event& ev) {
         return;
     }
     if (ev.type == "coins") {
-        if (ev.number != 0 || !coins.empty()) coins[0] = ev.number;
+        // Each seat's coins event carries only that seat's final wallet.
+        if (localSeat >= 0 && localSeat < static_cast<int>(coins.size()))
+            coins[static_cast<size_t>(localSeat)] = ev.number;
         return;
     }
     if (ev.type == "error") {
@@ -169,6 +183,57 @@ void ClientState::apply(const Event& ev) {
         stake = ev.number2 > 0 ? ev.number2 : stake;
         return;
     }
+}
+
+void ClientState::applySnapshot(const std::string& text) {
+    const json::Value root = json::parse(text);
+    if (root.type != json::Value::Type::Object) return;
+    auto cardOf = [](const json::Value& v) {
+        return Card{v.get("rank").asInt(0), v.get("suit").asInt(0)};
+    };
+
+    reset();
+    seatCount = root.get("seatCount").asInt(seatCount);
+    if (seatCount > 0) {
+        coins.assign(static_cast<size_t>(seatCount), 0);
+        roundWins.assign(static_cast<size_t>(seatCount), 0);
+    }
+    stake = root.get("stake").asInt(stake);
+    roundNo = root.get("roundNo").asInt(roundNo);
+    stockCount = root.get("stock").asInt(0);
+    maalRank = root.get("maalRank").asInt(0);
+    currentSeat = root.get("currentSeat").asInt(0);
+    roundWinner = root.get("roundWinner").asInt(-1);
+
+    hand.clear();
+    for (const json::Value& c : root.get("hand").asArray()) hand.push_back(cardOf(c));
+    counts.clear();
+    for (const json::Value& c : root.get("counts").asArray()) counts.push_back(c.asInt(0));
+    // The snapshot lists the pile oldest first; the mirror keeps newest first.
+    discardPile.clear();
+    const json::Array pile = root.get("discardPile").asArray();
+    for (auto it = pile.rbegin(); it != pile.rend(); ++it) discardPile.push_back(cardOf(*it));
+    roundWins.clear();
+    for (const json::Value& c : root.get("roundWins").asArray())
+        roundWins.push_back(c.asInt(0));
+    if (localSeat >= 0 && localSeat < static_cast<int>(coins.size()))
+        coins[static_cast<size_t>(localSeat)] = root.get("myCoins").asInt(0);
+
+    const json::Value& face = root.get("faceUp");
+    if (face.type == json::Value::Type::Object) faceUp = cardOf(face);
+
+    matchOver = root.get("matchOver").asBool(false);
+    if (matchOver) {
+        phase = Phase::MatchOver;
+    } else if (root.get("roundOver").asBool(false)) {
+        phase = Phase::AwaitRoundNext;
+    } else if (currentSeat == localSeat) {
+        phase = (static_cast<int>(hand.size()) == kCardsPerHand) ? Phase::AwaitDraw
+                                                                  : Phase::AwaitDiscard;
+    } else {
+        phase = Phase::Idle;
+    }
+    refreshDeclaration();
 }
 
 void ClientState::tick(float dt) {

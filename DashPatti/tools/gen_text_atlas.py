@@ -110,7 +110,7 @@ def main():
                     help="DashPatti en/ne string table")
     ap.add_argument("--names", default=os.path.join(CLIENT, "names.txt"),
                     help="one player name per line ('#' starts a comment)")
-    ap.add_argument("--out-png", default=os.path.join(CLIENT, "text_atlas.png"))
+    ap.add_argument("--out-png", default=os.path.join(CLIENT, "assets", "text_atlas.png"))
     ap.add_argument("--out-header", default=os.path.join(CLIENT, "text_atlas_data.hpp"))
     args = ap.parse_args()
 

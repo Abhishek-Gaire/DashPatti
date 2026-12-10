@@ -33,6 +33,10 @@ std::string findAsset(const std::string& assetDir, const std::string& name) {
     candidates.push_back(name);
     candidates.push_back("client_rl/" + name);
     candidates.push_back("../client_rl/" + name);
+    // Android packaging puts asset files at the APK assets root (raylib's
+    // fopen() reads them there), so also try the bare file name.
+    const size_t slash = name.find_last_of('/');
+    if (slash != std::string::npos) candidates.push_back(name.substr(slash + 1));
     for (const std::string& c : candidates) {
         if (fileExists(c)) return c;
     }
@@ -132,7 +136,7 @@ void init(const std::string& assetDir) {
         g_font = GetFontDefault();
     }
 
-    std::string atlasPath = findAsset(assetDir, "text_atlas.png");
+    std::string atlasPath = findAsset(assetDir, "assets/text_atlas.png");
     if (fileExists(atlasPath)) textAtlas().setPath(atlasPath);
     textAtlas().load();
 }
