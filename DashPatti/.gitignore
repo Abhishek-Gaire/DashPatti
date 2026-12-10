@@ -1,0 +1,11 @@
+# generated at build time
+build/
+build-rl/
+
+# runtime files
+settings.json
+stats.json
+
+# editor / OS
+*.swp
+.DS_Store

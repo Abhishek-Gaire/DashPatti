@@ -1,0 +1,256 @@
+#include "ai.hpp"
+
+#include <algorithm>
+#include <random>
+
+#include "melds.hpp"
+#include "rules.hpp"
+
+namespace dash {
+namespace {
+
+// How close is this hand to a legal declaration?
+struct HandScore {
+    int pureCovered = 0;   // cards groupable together with a pure suit run
+    int covered = 0;       // cards groupable into any runs / sets
+    int runPotential = 0;  // cards that sit in a same-suit adjacent pair
+};
+
+bool ranksAdjacent(int a, int b) {
+    if (a > b) std::swap(a, b);
+    if (b - a == 1) return true;
+    return a == 1 && b == 13;  // ace low next to the king (ace high)
+}
+
+HandScore scoreHandDetailed(const std::vector<Card>& hand, int maalRank) {
+    HandScore s;
+    s.pureCovered = bestCoverageWithPureRun(hand, maalRank).covered;
+    s.covered = bestCoverage(hand, maalRank).covered;
+    std::vector<char> marked(hand.size(), 0);
+    for (size_t i = 0; i < hand.size(); ++i) {
+        for (size_t j = i + 1; j < hand.size(); ++j) {
+            if (hand[i].suit != hand[j].suit) continue;
+            if (!ranksAdjacent(hand[i].rank, hand[j].rank)) continue;
+            marked[i] = 1;
+            marked[j] = 1;
+        }
+    }
+    for (char m : marked) s.runPotential += m ? 1 : 0;
+    return s;
+}
+
+// One number to compare hands: a declaration-ready hand always beats a
+// hand that merely groups cards.
+int scoreHand(const std::vector<Card>& hand, int maalRank) {
+    HandScore s = scoreHandDetailed(hand, maalRank);
+    return s.pureCovered * 10000 + s.covered * 100 + s.runPotential * 10;
+}
+
+// Which card hurts least to throw away.  A card picked up from the
+// discard pile on this turn may not be thrown straight back.
+int chooseDiscardIndex(const std::vector<Card>& hand, int maalRank, int forbiddenCardId = -1) {
+    int best = -1;
+    long long bestScore = -1;
+    for (size_t i = 0; i < hand.size(); ++i) {
+        if (forbiddenCardId >= 0 && cardId(hand[i]) == forbiddenCardId) continue;
+        std::vector<Card> rest = hand;
+        rest.erase(rest.begin() + static_cast<long>(i));
+        long long score = static_cast<long long>(scoreHand(rest, maalRank)) * 1000 - hand[i].rank;
+        if (score > bestScore) {
+            bestScore = score;
+            best = static_cast<int>(i);
+        }
+    }
+    if (best < 0 && !hand.empty()) best = 0;
+    return best;
+}
+
+}  // namespace
+
+int handValue(const std::vector<Card>& hand, int maalRank) { return scoreHand(hand, maalRank); }
+
+namespace {
+
+// ---------------------------------------------------------------- Default --
+
+class DefaultPolicy : public AiPolicy {
+public:
+    explicit DefaultPolicy(uint64_t seed) : rng_(seed) {}
+
+    AiLevel level() const override { return AiLevel::Default; }
+
+    AiAction chooseAction(const GameSession& view, int seat) override {
+        const std::vector<Card>& hand = view.hand(seat);
+        const int maal = view.maalRank();
+
+        if (static_cast<int>(hand.size()) == kCardsPerHand + 1) {
+            MeldPlan plan;
+            if (findValidDeclaration(hand, maal, plan)) {
+                AiAction a;
+                a.type = AiAction::Type::Declare;
+                a.plan = plan;
+                return a;
+            }
+            AiAction a;
+            a.type = AiAction::Type::Discard;
+            a.cardIndex = chooseDiscardIndex(hand, maal, view.pickupCardId());
+            return a;
+        }
+
+        AiAction a;
+        a.type = AiAction::Type::Draw;
+        a.fromDiscard = false;
+        if (view.discardCount() > 0) {
+            Card top = *view.topDiscard();
+            std::vector<Card> with = hand;
+            with.push_back(top);
+            int gain = scoreHand(with, maal) - scoreHand(hand, maal);
+            if (gain >= 20) a.fromDiscard = true;  // the pickup clearly helps
+        }
+        return a;
+    }
+
+private:
+    std::mt19937_64 rng_;
+};
+
+// ------------------------------------------------------------ Monte-Carlo --
+
+class MonteCarloPolicy : public AiPolicy {
+public:
+    MonteCarloPolicy(uint64_t seed, int playouts)
+        : rng_(seed), playouts_(std::max(4, playouts)) {}
+
+    AiLevel level() const override { return AiLevel::MonteCarlo; }
+
+    AiAction chooseAction(const GameSession& view, int seat) override {
+        const std::vector<Card>& hand = view.hand(seat);
+        const int maal = view.maalRank();
+
+        if (static_cast<int>(hand.size()) == kCardsPerHand + 1) {
+            MeldPlan plan;
+            if (findValidDeclaration(hand, maal, plan)) {
+                AiAction a;
+                a.type = AiAction::Type::Declare;
+                a.plan = plan;
+                return a;
+            }
+            std::vector<int> candidates = discardCandidates(hand, maal, view.pickupCardId());
+            double best = -1.0;
+            int bestIdx = candidates.empty() ? 0 : candidates.front();
+            for (int idx : candidates) {
+                double w = winRateAfterDiscard(view, seat, idx);
+                if (w > best) {
+                    best = w;
+                    bestIdx = idx;
+                }
+            }
+            AiAction a;
+            a.type = AiAction::Type::Discard;
+            a.cardIndex = bestIdx;
+            return a;
+        }
+
+        double stockRate = winRateAfterDraw(view, seat, false);
+        double discardRate = view.discardCount() > 0 ? winRateAfterDraw(view, seat, true) : -1.0;
+        AiAction a;
+        a.type = AiAction::Type::Draw;
+        a.fromDiscard = discardRate > stockRate;
+        return a;
+    }
+
+private:
+    std::vector<int> discardCandidates(const std::vector<Card>& hand, int maal, int forbidden) const {
+        std::vector<std::pair<int, int>> scored;  // (score, index)
+        for (size_t i = 0; i < hand.size(); ++i) {
+            if (forbidden >= 0 && cardId(hand[i]) == forbidden) continue;
+            std::vector<Card> rest = hand;
+            rest.erase(rest.begin() + static_cast<long>(i));
+            scored.emplace_back(static_cast<int>(scoreHand(rest, maal)), static_cast<int>(i));
+        }
+        std::sort(scored.begin(), scored.end(),
+                  [](const std::pair<int, int>& a, const std::pair<int, int>& b) {
+                      return a.first > b.first;
+                  });
+        std::vector<int> out;
+        for (size_t i = 0; i < scored.size() && i < 6; ++i) out.push_back(scored[i].second);
+        return out;
+    }
+
+    GameSession makeSim(const GameSession& view, int seat) {
+        GameSession sim = view;
+        sim.shuffleHiddenCards(seat, rng_());
+        return sim;
+    }
+
+    double winRateAfterDraw(const GameSession& view, int seat, bool fromDiscard) {
+        int wins = 0;
+        int runs = 0;
+        for (int i = 0; i < playouts_; ++i) {
+            GameSession sim = makeSim(view, seat);
+            if (!sim.draw(seat, fromDiscard ? DrawSource::Discard : DrawSource::Stock)) continue;
+            int idx = chooseDiscardIndex(sim.hand(seat), sim.maalRank(), sim.pickupCardId());
+            if (idx < 0 || !sim.discard(seat, idx)) continue;
+            ++runs;
+            if (playout(sim, seat)) ++wins;
+        }
+        return runs ? static_cast<double>(wins) / runs : 0.0;
+    }
+
+    double winRateAfterDiscard(const GameSession& view, int seat, int cardIndex) {
+        int wins = 0;
+        int runs = 0;
+        for (int i = 0; i < playouts_; ++i) {
+            GameSession sim = makeSim(view, seat);
+            if (!sim.draw(seat, DrawSource::Stock)) continue;
+            if (!sim.discard(seat, cardIndex)) continue;
+            ++runs;
+            if (playout(sim, seat)) ++wins;
+        }
+        return runs ? static_cast<double>(wins) / runs : 0.0;
+    }
+
+    // Random-but-legal continuation of the round; true when seat wins it.
+    bool playout(GameSession& sim, int seat) {
+        int guard = 0;
+        while (sim.roundWinner() < 0 && guard++ < 600) {
+            int cur = sim.currentSeat();
+            bool pickup = sim.discardCount() > 0 && (rng_() % 100) < 25;
+            if (!sim.draw(cur, pickup ? DrawSource::Discard : DrawSource::Stock)) break;
+            if (static_cast<int>(sim.hand(cur).size()) == kCardsPerHand + 1) {
+                MeldPlan plan;
+                bool declared = false;
+                if (findValidDeclaration(sim.hand(cur), sim.maalRank(), plan) && (rng_() % 100) < 75) {
+                    declared = sim.declare(cur, plan);
+                }
+                if (declared) continue;
+                int n = static_cast<int>(sim.hand(cur).size());
+                int start = static_cast<int>(rng_() % static_cast<uint64_t>(n));
+                bool ok = false;
+                for (int k = 0; k < n; ++k) {
+                    int j = (start + k) % n;
+                    if (sim.discard(cur, j)) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if (!ok) break;
+            }
+        }
+        return sim.roundWinner() == seat;
+    }
+
+    std::mt19937_64 rng_;
+    int playouts_;
+};
+
+}  // namespace
+
+std::unique_ptr<AiPolicy> makeAi(AiLevel lvl, uint64_t seed, int playouts) {
+    if (lvl == AiLevel::MonteCarlo) {
+        return std::make_unique<MonteCarloPolicy>(seed, playouts);
+    }
+    return std::make_unique<DefaultPolicy>(seed);
+}
+
+}  // namespace dash

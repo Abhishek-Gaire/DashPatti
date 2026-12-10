@@ -1,0 +1,2207 @@
+#include "app.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+
+#include "client_rl/card_art.hpp"
+#include "client_rl/i18n.hpp"
+#include "rlgl.h"
+#include "client_rl/px/px_gameplay.hpp"
+#include "client_rl/px/px_style.hpp"
+#include "client_rl/sound.hpp"
+#include "client_rl/theme.hpp"
+#include "core/rules.hpp"
+
+namespace dash {
+namespace {
+
+const char* kSeatKeys[4] = {"seat_south", "seat_west", "seat_north", "seat_east"};
+
+// The UI is authored in a fixed 1280x720 design space.  When the window is
+// resized or maximised the space is scaled uniformly and letterboxed inside
+// the window (the same canvas trick the 10 Mahra client uses).
+constexpr float kDesignW = 1280.0f;
+constexpr float kDesignH = 720.0f;
+
+float uiScale() {
+    const float sw = static_cast<float>(GetScreenWidth());
+    const float sh = static_cast<float>(GetScreenHeight());
+    if (sw <= 0.0f || sh <= 0.0f) return 1.0f;
+    return std::min(sw / kDesignW, sh / kDesignH);
+}
+
+Vector2 uiOffset() {
+    const float s = uiScale();
+    return {(static_cast<float>(GetScreenWidth()) - kDesignW * s) * 0.5f,
+            (static_cast<float>(GetScreenHeight()) - kDesignH * s) * 0.5f};
+}
+
+// Window pixels -> design-space coordinates (for hit testing and dragging).
+Vector2 uiMouse() {
+    const float s = uiScale();
+    const Vector2 off = uiOffset();
+    const Vector2 m = GetMousePosition();
+    return {(m.x - off.x) / s, (m.y - off.y) / s};
+}
+
+void beginDesignSpace() {
+    const Vector2 off = uiOffset();
+    rlPushMatrix();
+    rlTranslatef(off.x, off.y, 0.0f);  // letterbox/pillarbox offset, in pixels
+    const float s = uiScale();
+    rlScalef(s, s, 1.0f);              // design space -> window pixels
+}
+
+void endDesignSpace() { rlPopMatrix(); }
+
+// BeginScissorMode works in framebuffer pixels and ignores the rlgl matrix,
+// so design-space rectangles are converted through the same scale/offset.
+void beginScissorDesign(Rectangle r) {
+    const float s = uiScale();
+    const Vector2 off = uiOffset();
+    BeginScissorMode(static_cast<int>(std::lround(r.x * s + off.x)),
+                     static_cast<int>(std::lround(r.y * s + off.y)),
+                     static_cast<int>(std::lround(r.width * s)),
+                     static_cast<int>(std::lround(r.height * s)));
+}
+
+std::string numberText(int value) { return std::to_string(value); }
+
+// "2450" -> "2,450" for the Home coin chip.
+std::string coinText(int value) {
+    std::string digits = std::to_string(value < 0 ? -static_cast<long long>(value) : value);
+    std::string out;
+    for (size_t i = 0; i < digits.size(); ++i) {
+        if (i > 0 && (digits.size() - i) % 3 == 0) out += ',';
+        out += digits[i];
+    }
+    return value < 0 ? "-" + out : out;
+}
+
+bool hasNonAscii(const std::string& s) {
+    for (unsigned char c : s) {
+        if (c >= 0x80) return true;
+    }
+    return false;
+}
+
+// Centre `text` at cx with its line top at `top`, through the i18n font/atlas
+// routing (Devanagari text is shaped by the atlas inside drawRaw).
+float drawCentered(const std::string& text, float cx, float top, int size, Color c) {
+    float w = i18n::widthRaw(text, size);
+    i18n::drawRaw(text, cx - w * 0.5f, top, size, c);
+    return w;
+}
+
+// Letter-spaced centred text (the HTML `letter-spacing`). Per-character only
+// for plain ASCII/Latin; anything else (Devanagari) keeps whole-string shaping.
+void drawTrackedCentered(const std::string& text, float cx, float top, int size, Color c,
+                         float tracking) {
+    if (text.empty()) return;
+    if (hasNonAscii(text)) {
+        drawCentered(text, cx, top, size, c);
+        return;
+    }
+    float total = 0.0f;
+    for (char ch : text) total += i18n::widthRaw(std::string(1, ch), size) + tracking;
+    float x = cx - total * 0.5f;
+    for (char ch : text) {
+        std::string glyph(1, ch);
+        float gw = i18n::widthRaw(glyph, size);
+        if (ch != ' ') DrawTextEx(i18n::font(), glyph.c_str(), Vector2{x, top},
+                                  static_cast<float>(size), 1.0f, c);
+        x += gw + tracking;
+    }
+}
+
+// Vertical three-stop gradient inside a rounded rect, drawn as 1px strips
+// whose ends follow the corner circles (the PLAY button's gold gradient).
+void gradientRounded(Rectangle r, float radius, Color top, Color mid, Color bottom) {
+    int steps = std::max(1, static_cast<int>(std::ceil(r.height)));
+    for (int i = 0; i < steps; ++i) {
+        float t = (static_cast<float>(i) + 0.5f) / r.height;
+        Color c = t < 0.55f ? px::mix(top, mid, t / 0.55f)
+                            : px::mix(mid, bottom, (t - 0.55f) / 0.45f);
+        float inset = 0.0f;
+        float dTop = static_cast<float>(i) + 0.5f;
+        if (dTop < radius) {
+            float dy = radius - dTop;
+            inset = std::max(inset, radius - std::sqrt(std::max(0.0f, radius * radius - dy * dy)));
+        }
+        float dBot = r.height - dTop;
+        if (dBot < radius) {
+            float dy = radius - dBot;
+            inset = std::max(inset, radius - std::sqrt(std::max(0.0f, radius * radius - dy * dy)));
+        }
+        DrawRectangleRec(Rectangle{r.x + inset, r.y + static_cast<float>(i),
+                                   r.width - 2.0f * inset, 1.05f},
+                         c);
+    }
+}
+
+float smooth01(float t) {
+    float u = std::clamp(t, 0.0f, 1.0f);
+    return u * u * (3.0f - 2.0f * u);
+}
+
+std::string upperAscii(std::string s) {
+    for (char& ch : s) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    return s;
+}
+
+// Reset-button label with its leading ↺ drawn from the font (the atlas
+// font has no ↺ glyph; DejaVu does), the rest via the normal routing.
+void drawResetLabel(const std::string& text, float cx, float top, int size, Color c) {
+    const std::string arrow = "\xe2\x86\xba";  // U+21BA
+    if (text.rfind(arrow, 0) != 0) {
+        drawCentered(text, cx, top, size, c);
+        return;
+    }
+    std::string rest = text.substr(arrow.size());
+    float arrowW = i18n::widthRaw(arrow, size);
+    float spaceW = i18n::widthRaw(" ", size);
+    float total = arrowW + spaceW + i18n::widthRaw(rest, size);
+    float pen = cx - total * 0.5f;
+    i18n::drawRaw(arrow, pen, top, size, c);
+    pen += arrowW + spaceW;
+    i18n::drawRaw(rest, pen, top, size, c);
+}
+
+float trackedWidth(const std::string& text, int size, float tracking) {
+    if (text.empty()) return 0.0f;
+    if (hasNonAscii(text)) return i18n::widthRaw(text, size);
+    float total = 0.0f;
+    for (char ch : text) total += i18n::widthRaw(std::string(1, ch), size) + tracking;
+    return total;
+}
+
+void drawTrackedLeft(const std::string& text, float x, float top, int size, Color c,
+                     float tracking) {
+    if (text.empty()) return;
+    if (hasNonAscii(text)) {
+        i18n::drawRaw(text, x, top, size, c);
+        return;
+    }
+    float pen = x;
+    for (char ch : text) {
+        std::string glyph(1, ch);
+        float gw = i18n::widthRaw(glyph, size);
+        if (ch != ' ') DrawTextEx(i18n::font(), glyph.c_str(), Vector2{pen, top},
+                                  static_cast<float>(size), 1.0f, c);
+        pen += gw + tracking;
+    }
+}
+
+// The drifting suit ghosts (.suit-bg): 26s ease-in-out alternate, -6deg..5deg.
+void drawSuitGhost(const char* glyph, float boxX, float boxY, float size, float delay) {
+    float cycle = std::fmod(static_cast<float>(GetTime()) + delay, 52.0f);
+    float u01 = cycle < 26.0f ? cycle / 26.0f : 1.0f - (cycle - 26.0f) / 26.0f;
+    float u = smooth01(u01);
+    float w = i18n::widthRaw(glyph, static_cast<int>(size));
+    Vector2 centre{boxX + w * 0.5f, boxY + size * 0.5f};
+    Color gold = px::gold();
+    rlPushMatrix();
+    rlTranslatef(centre.x, centre.y - 26.0f * u, 0.0f);
+    rlRotatef(-6.0f + 11.0f * u, 0.0f, 0.0f, 1.0f);
+    DrawTextEx(i18n::font(), glyph, Vector2{-w * 0.5f, -size * 0.5f}, size, 1.0f,
+               Color{gold.r, gold.g, gold.b, 13});
+    rlPopMatrix();
+}
+
+// The coin wallet pill (.chip) ending at rightEdge; returns its left x.
+float drawCoinChip(int coins, float rightEdge, float top, float h, int valueSize) {
+    Color gold = px::gold();
+    std::string text = coinText(coins);
+    float padX = valueSize <= 15 ? 12.0f : 14.0f;
+    float w = padX + 18.0f + 8.0f + i18n::widthRaw(text, valueSize) + padX + 2.0f;
+    float x = rightEdge - w;
+    Rectangle chip{x, top, w, h};
+    px::rounded(chip, h * 0.5f, Color{5, 20, 20, 140});
+    px::roundedOutline(chip, h * 0.5f, 1.0f, Color{gold.r, gold.g, gold.b, 115});
+    Vector2 coinCentre{x + padX + 9.0f, top + h * 0.5f};
+    DrawCircleGradient(coinCentre, 9.0f, px::goldHi(), px::goldDark());
+    drawCentered("\xe2\x82\xa8", coinCentre.x, coinCentre.y - 6.0f, 11, px::wood());
+    i18n::drawRaw(text, coinCentre.x + 9.0f + 8.0f, top + h * 0.5f - valueSize * 0.42f,
+                  valueSize, gold);
+    return x;
+}
+
+void drawScreenFooter() {
+    Color cream = px::cream();
+    Color dim{cream.r, cream.g, cream.b, 140};
+    std::string head = "v0.1.0 \xc2\xb7 ";
+    std::string tail = i18n::t("home_footer");
+    float total = i18n::widthRaw(head, 16) + i18n::widthRaw(tail, 16);
+    float pen = 640.0f - total * 0.5f;
+    i18n::drawRaw(head, pen, 684.0f, 16, dim);
+    pen += i18n::widthRaw(head, 16);
+    i18n::drawRaw(tail, pen, 684.0f, 16, dim);
+}
+
+// "+400" / "−1,450" for the stats coin cells.
+std::string signedCoins(int v) {
+    if (v >= 0) return "+" + coinText(v);
+    return std::string("\xe2\x88\x92") + coinText(-v);
+}
+
+// ---- rich text: <b> gold-hi, <good>/<pure> green, <bad> salmon, <wild> gold,
+// ---- <out> dim cream, <i> plain; "\n" forces a line break. ----------------
+enum RichStyle { RS_NORMAL = 0, RS_BOLD, RS_GOOD, RS_BAD, RS_WILD, RS_PURE, RS_OUT };
+
+Color richStyleColor(int style, Color base) {
+    switch (style) {
+        case RS_BOLD: return px::goldHi();
+        case RS_GOOD:
+        case RS_PURE: return px::ok();
+        case RS_BAD: return Color{224, 138, 122, 255};
+        case RS_WILD: return px::gold();
+        case RS_OUT: {
+            Color cream = px::cream();
+            return Color{cream.r, cream.g, cream.b, 153};
+        }
+        default: return base;
+    }
+}
+
+struct RichWord {
+    std::string text;
+    int style = RS_NORMAL;
+    bool lineBreak = false;
+    bool spaceBefore = false;  // whitespace preceded this word in the source
+};
+
+std::vector<RichWord> richWords(const std::string& text) {
+    std::vector<RichWord> words;
+    int style = RS_NORMAL;
+    bool pendingSpace = false;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '<') {
+            size_t j = text.find('>', i);
+            if (j == std::string::npos) break;
+            std::string tag = text.substr(i + 1, j - i - 1);
+            if (tag == "b") style = RS_BOLD;
+            else if (tag == "good") style = RS_GOOD;
+            else if (tag == "bad") style = RS_BAD;
+            else if (tag == "wild") style = RS_WILD;
+            else if (tag == "pure") style = RS_PURE;
+            else if (tag == "out") style = RS_OUT;
+            else if (tag == "i") style = RS_NORMAL;
+            else if (!tag.empty() && tag[0] == '/') style = RS_NORMAL;
+            i = j + 1;
+            continue;
+        }
+        if (text[i] == '\n') {
+            words.push_back(RichWord{"", RS_NORMAL, true, false});
+            pendingSpace = false;
+            ++i;
+            continue;
+        }
+        if (text[i] == ' ') {
+            pendingSpace = true;
+            ++i;
+            continue;
+        }
+        size_t start = i;
+        while (i < text.size() && text[i] != ' ' && text[i] != '<' && text[i] != '\n') ++i;
+        words.push_back(RichWord{text.substr(start, i - start), style, false, pendingSpace});
+        pendingSpace = false;
+    }
+    return words;
+}
+
+struct RichLine {
+    std::vector<RichWord> words;
+    float width = 0.0f;
+};
+
+std::vector<RichLine> richWrap(const std::string& text, float maxW, int size) {
+    std::vector<RichLine> lines;
+    RichLine cur;
+    float spaceW = i18n::widthRaw(" ", size);
+    auto flush = [&]() {
+        lines.push_back(cur);
+        cur = RichLine{};
+    };
+    for (const RichWord& wd : richWords(text)) {
+        if (wd.lineBreak) {
+            flush();
+            continue;
+        }
+        float ww = i18n::widthRaw(wd.text, size);
+        float add = (!cur.words.empty() && wd.spaceBefore) ? spaceW + ww : ww;
+        if (cur.words.empty()) {
+            cur.words.push_back(wd);
+            cur.width = ww;
+        } else if (cur.width + add <= maxW) {
+            cur.words.push_back(wd);
+            cur.width += add;
+        } else {
+            flush();
+            cur.words.push_back(wd);
+            cur.width = ww;
+        }
+    }
+    if (!cur.words.empty() || lines.empty()) flush();
+    return lines;
+}
+
+// Wrap and (optionally) draw rich text; returns the text block height.
+float drawRich(const std::string& text, float x, float y, float maxW, int size, float lineH,
+               Color base, bool centered, bool drawIt) {
+    std::vector<RichLine> lines = richWrap(text, maxW, size);
+    float spaceW = i18n::widthRaw(" ", size);
+    for (size_t li = 0; li < lines.size(); ++li) {
+        float pen = centered ? x + (maxW - lines[li].width) * 0.5f : x;
+        float top = y + static_cast<float>(li) * lineH;
+        bool firstWord = true;
+        for (const RichWord& wd : lines[li].words) {
+            if (!firstWord && wd.spaceBefore) pen += spaceW;
+            firstWord = false;
+            if (drawIt) i18n::drawRaw(wd.text, pen, top, size, richStyleColor(wd.style, base));
+            pen += i18n::widthRaw(wd.text, size);
+        }
+    }
+    return static_cast<float>(lines.size()) * lineH;
+}
+
+// Thin gold scrollbar thumb on the right edge of a scroll viewport.
+void drawScrollbar(Rectangle view, float scroll, float contentH) {
+    if (contentH <= view.height + 1.0f) return;
+    float thumbH = std::max(24.0f, view.height * view.height / contentH);
+    float maxS = contentH - view.height;
+    float thumbY = view.y + (maxS > 0.0f ? (scroll / maxS) * (view.height - thumbH) : 0.0f);
+    px::rounded(Rectangle{view.x + view.width - 8.0f, thumbY, 8.0f, thumbH}, 4.0f,
+                Color{224, 180, 92, 89});
+}
+
+void dragScrollbar(Rectangle view, float& scroll, float contentH) {
+    if (contentH <= view.height + 1.0f || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) return;
+    Vector2 m = uiMouse();
+    float trackX = view.x + view.width - 8.0f;
+    if (m.x < trackX - 6.0f || m.x > view.x + view.width || m.y < view.y ||
+        m.y > view.y + view.height) {
+        return;
+    }
+    float thumbH = std::max(24.0f, view.height * view.height / contentH);
+    float maxS = contentH - view.height;
+    float ratio = std::clamp((m.y - view.y - thumbH * 0.5f) /
+                                 std::max(1.0f, view.height - thumbH),
+                             0.0f, 1.0f);
+    scroll = ratio * maxS;
+}
+
+// ---- How-to example groups: mini cards with a caption tag under each ------
+struct MiniCard {
+    int rank;
+    int suit;
+    int kind = 0;  // 0 normal (PNG face), 1 maal gold, 2 dimmed faltu, 3 pure ring
+};
+struct ExGroup {
+    std::vector<MiniCard> cards;
+    const char* tagKey;
+};
+
+std::string miniCardLabel(const MiniCard& c) {
+    static const char* kSuits[4] = {"\xe2\x99\xa5", "\xe2\x99\xa6", "\xe2\x99\xa0",
+                                    "\xe2\x99\xa3"};
+    std::string rank = c.rank == 10 ? "10" : std::string(1, rankChar(c.rank));
+    return rank + kSuits[c.suit & 3];
+}
+
+void drawMiniCard(const MiniCard& c, float x, float y, bool drawIt) {
+    if (!drawIt) return;
+    const float w = 58.0f, h = 82.0f;
+    Rectangle r{x, y, w, h};
+    if (c.kind == 1) {  // maal: gold gradient face with the rank on it
+        gradientRounded(r, 6.0f, px::goldHi(), px::gold(), px::goldDark());
+        drawCentered(miniCardLabel(c), x + w * 0.5f, y + 33.0f, 17, px::ink());
+        return;
+    }
+    Color tint = c.kind == 2 ? Color{255, 255, 255, 115} : WHITE;
+    Card card{c.rank, c.suit};
+    if (!card_art::draw(card, r, tint)) {
+        px::rounded(r, 6.0f, tint.a < 255 ? Color{243, 232, 207, tint.a} : theme::cardFace());
+        drawCentered(miniCardLabel(c), x + w * 0.5f, y + 33.0f, 17, theme::suitChar(c.suit));
+    }
+    if (c.kind == 3) {
+        px::roundedOutline(Rectangle{x - 3.0f, y - 3.0f, w + 6.0f, h + 6.0f}, 8.0f, 3.0f,
+                           px::ok());
+    }
+}
+
+// Lay out example groups left-to-right, wrapping like the HTML flex row.
+// Returns the block height; draws only when drawIt (measure pass first).
+float layoutExamples(const std::vector<ExGroup>& groups, float x, float y, float maxW,
+                     bool drawIt) {
+    const float cardW = 58.0f, cardH = 82.0f, cardGap = 6.0f, groupGap = 28.0f;
+    float cursorX = x, lineY = y, lineH = 0.0f;
+    for (const ExGroup& g : groups) {
+        float cardsW = g.cards.empty()
+                           ? 0.0f
+                           : static_cast<float>(g.cards.size()) * cardW +
+                                 static_cast<float>(g.cards.size() - 1) * cardGap;
+        std::string tag = i18n::t(g.tagKey);
+        std::vector<RichLine> tagLines = richWrap(tag, 280.0f, 15);
+        float tagW = 0.0f;
+        for (const RichLine& ln : tagLines) tagW = std::max(tagW, ln.width);
+        float groupW = std::max(cardsW, tagW);
+        float groupH = cardH + 8.0f + static_cast<float>(tagLines.size()) * 25.0f;
+        if (cursorX > x && cursorX + groupW > x + maxW) {
+            cursorX = x;
+            lineY += lineH + groupGap;
+            lineH = 0.0f;
+        }
+        if (drawIt) {
+            float cardsX = cursorX + (groupW - cardsW) * 0.5f;
+            for (size_t i = 0; i < g.cards.size(); ++i) {
+                drawMiniCard(g.cards[i], cardsX + static_cast<float>(i) * (cardW + cardGap),
+                             lineY, true);
+            }
+            float tagX = cursorX + (groupW - tagW) * 0.5f;
+            Color cream = px::cream();
+            drawRich(tag, tagX, lineY + cardH + 8.0f, tagW, 15, 25.0f, cream, true, true);
+        }
+        cursorX += groupW + groupGap;
+        lineH = std::max(lineH, groupH);
+    }
+    return (lineY + lineH) - y;
+}
+
+// Same five steps as 10 Mahra: the Home/Lobby play path, then Settings, Stats
+// and How To Play.  Gameplay is left out on purpose - its cards depend on the
+// live deal, and the felt tabletop is already warmed by the first menu scene.
+struct PrewarmEntry { Scene scene; const char* status; };
+constexpr PrewarmEntry kPrewarm[] = {
+    {Scene::Home, "Setting the table..."},
+    {Scene::Lobby, "Gathering players..."},
+    {Scene::Settings, "Tuning the settings..."},
+    {Scene::Stats, "Counting the scores..."},
+    {Scene::HowTo, "Reading the rules..."},
+};
+constexpr int kPrewarmCount = static_cast<int>(sizeof(kPrewarm) / sizeof(kPrewarm[0]));
+
+// Splash copy is raw Latin text on purpose: the Nepali glyph atlas is baked
+// offline from strings.json, so brand-new keys would render as tofu until it
+// is regenerated.
+const char* const kSplashTips[] = {
+    "Each player gets 10 cards; the face-up card beside the stock sets the maal rank.",
+    "Draw from the stock or take the top discard, then throw one card away.",
+    "Declare with 4 + 3 + 3 cards in melds and discard the 11th (faltu).",
+    "Win 2 or more of the 4 rounds to take the stake.",
+};
+constexpr int kSplashTipCount = static_cast<int>(sizeof(kSplashTips) / sizeof(kSplashTips[0]));
+constexpr float kSplashMinSeconds = 1.0f;
+constexpr float kSplashLeaveSeconds = 0.35f;
+constexpr float kSplashTipSeconds = 3.0f;
+constexpr int kSplashPaintFirstFrames = 3;
+
+// The same brand icon used for the window, loaded as a texture for the splash.
+Texture2D loadBrandTexture() {
+    for (const char* path : {"assets/icons/window_icon_256.png",
+                             "../assets/icons/window_icon_256.png",
+                             "client_rl/assets/icons/window_icon_256.png"}) {
+        if (!FileExists(path)) continue;
+        Image img = LoadImage(path);
+        if (!IsImageValid(img)) continue;
+        Texture2D tex = LoadTextureFromImage(img);
+        UnloadImage(img);
+        return tex;
+    }
+    return Texture2D{};
+}
+
+}  // namespace
+
+bool App::init(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--verbose") {
+            verbose_ = true;
+        } else if (arg == "--seed" && i + 1 < argc) {
+            seed_ = std::strtoull(argv[++i], nullptr, 10);
+        } else if (arg == "--local" || arg == "--atlas") {
+            // The only transport is the in-process room; the atlas is always
+            // loaded next to the client.
+        }
+    }
+    if (seed_ == 0) seed_ = static_cast<uint64_t>(std::time(nullptr));
+
+    SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
+    InitWindow(1280, 720, "DashPatti - 10 Patti");
+    // The layout is designed for a 1280x720 canvas, so the window may be
+    // maximised or made fullscreen freely but never dragged smaller than that
+    // (unless the monitor itself is smaller, so the window still fits).
+    {
+        int minW = static_cast<int>(kDesignW), minH = static_cast<int>(kDesignH);
+        const int mon = GetCurrentMonitor();
+        if (GetMonitorWidth(mon) > 0) minW = std::min(minW, GetMonitorWidth(mon));
+        if (GetMonitorHeight(mon) > 0) minH = std::min(minH, GetMonitorHeight(mon));
+        SetWindowMinSize(minW, minH);
+    }
+    // Window icon from the shipped brand assets; harmless if not installed.
+    for (const char* path : {"assets/icons/window_icon_256.png",
+                             "../assets/icons/window_icon_256.png"}) {
+        if (!FileExists(path)) continue;
+        Image icon = LoadImage(path);
+        if (IsImageValid(icon)) {
+            SetWindowIcon(icon);
+            UnloadImage(icon);
+        }
+        break;
+    }
+    SetTargetFPS(60);
+    splashIcon_ = loadBrandTexture();
+
+    i18n::init();
+    card_art::init();
+    sound::init();
+    sound::setSfxEnabled(settings_.sfx);
+    sound::setMusicEnabled(settings_.music);
+    settingsStore_.load(settings_);
+    statsStore_.load(stats_);
+    i18n::setLang(settings_.language == "ne" ? i18n::Lang::Ne : i18n::Lang::En);
+
+    room_.setVerbose(verbose_);
+    room_.setStake(settings_.stake);
+    room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts * settings_.speed)));
+    room_.setAnimationSpeed(settings_.speed);
+    room_.setHumanCoins(stats_.coins);
+    lobbyAi_.assign(4, 0);
+    return true;
+}
+
+void App::shutdown() {
+    saveSettings();
+    if (splashTarget_.texture.id != 0) UnloadRenderTexture(splashTarget_);
+    if (splashIcon_.id != 0) UnloadTexture(splashIcon_);
+    sound::shutdown();
+    px::gameplayShutdown();
+    card_art::shutdown();
+    i18n::shutdown();
+    CloseWindow();
+}
+
+void App::run() {
+    while (!WindowShouldClose() && !quit_) {
+        float dt = static_cast<float>(GetFrameTime());
+        if (splashActive_) {
+            renderSplash(dt);
+            continue;
+        }
+        update(dt);
+        draw();
+    }
+}
+
+void App::update(float dt) {
+    transport_.pump();
+    room_.update(dt);
+    state_.tick(dt);
+    sound::update();
+    fly_.update(dt);
+    if (scene_ != Scene::Home) homeClock_ = -1.0f;  // replay the fan deal-in on return
+    int pressed = GetKeyPressed();
+    if (pressed == KEY_ESCAPE) {
+        resetSettingsModal_ = false;
+        resetStatsModal_ = false;
+    }
+    if (scene_ == Scene::HowTo || scene_ == Scene::Stats) {
+        float& sc = scene_ == Scene::HowTo ? howtoScroll_ : statsScroll_;
+        float mx = scene_ == Scene::HowTo ? howtoMax_ : statsMax_;
+        sc = std::clamp(sc - GetMouseWheelMove() * 64.0f, 0.0f, mx);
+        if (pressed == KEY_DOWN || pressed == KEY_PAGE_DOWN) {
+            sc = std::clamp(sc + 64.0f, 0.0f, mx);
+        } else if (pressed == KEY_UP || pressed == KEY_PAGE_UP) {
+            sc = std::clamp(sc - 64.0f, 0.0f, mx);
+        }
+    }
+}
+
+void App::saveSettings() {
+    settingsStore_.save(settings_);
+}
+
+void App::draw() {
+    BeginDrawing();
+    ClearBackground(theme::background());
+    beginDesignSpace();
+    hits_.clear();
+    // Gameplay draws the same tabletop itself; every other screen uses it too.
+    if (scene_ != Scene::Gameplay) px::drawTableBackground();
+
+    switch (scene_) {
+        case Scene::Home: drawHome(); break;
+        case Scene::Settings: drawSettings(); break;
+        case Scene::Stats: drawStats(); break;
+        case Scene::Profile: drawProfile(); break;
+        case Scene::HowTo: drawHowTo(); break;
+        case Scene::Lobby: drawLobby(); break;
+        case Scene::Gameplay: drawGameplay(); break;
+        case Scene::MatchOver: drawMatchOver(); break;
+    }
+
+    // Toast (Settings/Stats feedback): pill at bottom centre, fading out.
+    {
+        float now = static_cast<float>(GetTime());
+        if (!toastText_.empty() && now < toastUntil_) {
+            float fade = std::clamp((toastUntil_ - now) / 0.25f, 0.0f, 1.0f);
+            float tw = i18n::widthRaw(toastText_, 17);
+            float w = tw + 44.0f, h = 46.0f;
+            Rectangle pill{640.0f - w * 0.5f, 720.0f - 30.0f - h, w, h};
+            unsigned char a = static_cast<unsigned char>(fade * 255.0f);
+            px::rounded(pill, 14.0f, Color{5, 20, 20, static_cast<unsigned char>(230 * fade)});
+            px::roundedOutline(pill, 14.0f, 1.0f,
+                               Color{166, 124, 46, a});
+            i18n::drawRaw(toastText_, pill.x + 22.0f, pill.y + 13.0f, 17,
+                          Color{243, 232, 207, a});
+        }
+    }
+
+    Vector2 mouse = uiMouse();
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        std::string id = hits_.hit(mouse);
+        if (!id.empty()) {
+            onClick(id);
+        } else if (resetSettingsModal_ || resetStatsModal_) {
+            resetSettingsModal_ = false;  // backdrop click dismisses the sheet
+            resetStatsModal_ = false;
+        } else if (scene_ == Scene::Gameplay) {
+            int card = px::handHitTest(state_.hand.size(), state_.selected, mouse);
+            if (card >= 0) {
+                std::vector<px::HandSlot> slots = px::handSlots(state_.hand.size(), state_.selected);
+                const px::HandSlot& slot = slots[static_cast<size_t>(card)];
+                dragOffset_ = Vector2{slot.topLeft.x + 50.0f - mouse.x, slot.topLeft.y + 71.0f - mouse.y};
+                dragStart_ = mouse;
+                dragIndex_ = card;
+                dragActive_ = true;
+            }
+        }
+    }
+    if (dragActive_ && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+        float dx = mouse.x - dragStart_.x;
+        float dy = mouse.y - dragStart_.y;
+        bool moved = dx * dx + dy * dy > 64.0f;
+        if (moved && mouse.y < 520.0f) {
+            discardCard(dragIndex_);
+        } else {
+            onCardClick(dragIndex_);
+        }
+        dragActive_ = false;
+        dragIndex_ = -1;
+    }
+    endDesignSpace();
+    EndDrawing();
+}
+
+// ----------------------------------------------------------------- splash --
+
+// Presents the brand while rasterising one scene per frame into an offscreen
+// target.  Textures and glyphs uploaded here make the first real visit to each
+// screen instant (the same trick the 10 Mahra client uses for its px cache).
+void App::renderSplash(float dt) {
+    splashClock_ += dt;
+    ++splashFrames_;
+    if (splashTipSeed_ < 0) {
+        splashTipSeed_ = static_cast<int>(static_cast<long long>(GetTime() * 1000.0)) % kSplashTipCount;
+    }
+    if (splashLeaving_) splashLeave_ += dt / kSplashLeaveSeconds;
+
+    // Offscreen target matches the design space: warm the exact layout that
+    // will be used once the splash is gone.
+    const int sw = GetScreenWidth(), sh = GetScreenHeight();
+    if (splashTarget_.texture.id == 0) {
+        splashTarget_ = LoadRenderTexture(sw, sh);
+    } else if (splashTarget_.texture.width != sw || splashTarget_.texture.height != sh) {
+        UnloadRenderTexture(splashTarget_);
+        splashTarget_ = LoadRenderTexture(sw, sh);
+    }
+
+    // Heavy rasterisation can stall a frame; show the splash for a few frames
+    // first, and let the bar flow into a stage before doing its work.
+    const bool earlyFrames = splashFrames_ <= kSplashPaintFirstFrames;
+    const bool alreadyWarmed = splashLeaving_ || prewarmIndex_ >= kPrewarmCount;
+    if (!earlyFrames && !alreadyWarmed &&
+        splashShown_ >= (static_cast<float>(prewarmIndex_) + 0.5f) / kPrewarmCount) {
+        BeginTextureMode(splashTarget_);
+        ClearBackground(theme::background());
+        beginDesignSpace();
+        px::drawTableBackground();
+        hits_.clear();
+        switch (kPrewarm[prewarmIndex_].scene) {
+            case Scene::Home: drawHome(); break;
+            case Scene::Lobby: drawLobby(); break;
+            case Scene::Settings: drawSettings(); break;
+            case Scene::Stats: drawStats(); break;
+            case Scene::HowTo: drawHowTo(); break;
+            default: break;
+        }
+        hits_.clear();
+        endDesignSpace();
+        EndTextureMode();
+        ++prewarmIndex_;
+    }
+
+    // Recompute after a possible increment: the last warmed frame must not
+    // index one past kPrewarm when choosing its status line.
+    const bool warmed = prewarmIndex_ >= kPrewarmCount;
+    const bool pending = splashLeaving_ || warmed;
+    const float target = pending ? 1.0f : (static_cast<float>(prewarmIndex_) + 0.6f) / kPrewarmCount;
+    splashShown_ += (target - splashShown_) * std::min(1.0f, dt * 12.0f);
+    if (pending && splashShown_ > 0.995f) splashShown_ = 1.0f;
+    const int percent = std::clamp(static_cast<int>(std::lround(splashShown_ * 100.0f)), 0, 100);
+
+    const float fade = splashLeaving_ ? std::clamp(1.0f - splashLeave_, 0.0f, 1.0f) : 1.0f;
+    const auto A = [fade](float a) {
+        return static_cast<unsigned char>(std::clamp(a * fade, 0.0f, 255.0f));
+    };
+    const auto centered = [](const char* s, float y, int size, Color c) {
+        i18n::drawRaw(s, 640.0f - i18n::widthRaw(s, size) * 0.5f, y, size, c);
+    };
+
+    BeginDrawing();
+    ClearBackground(theme::background());
+    beginDesignSpace();
+    px::drawTableBackground();
+
+    // Brand icon: brief scale-in, then a gentle pulse and bob over a gold halo.
+    const float iconY = 185.0f;
+    if (splashIcon_.id != 0) {
+        const float in = std::clamp(splashClock_ / 0.4f, 0.0f, 1.0f);
+        const float ease = 1.0f - (1.0f - in) * (1.0f - in);
+        const float pulse = 1.0f + 0.02f * std::sin(splashClock_ * 2.2f);
+        const float bob = 3.0f * std::sin(splashClock_ * 1.4f);
+        const float size = 200.0f * (0.9f + 0.1f * ease) * pulse;
+        const float aspect = static_cast<float>(splashIcon_.width) /
+                             static_cast<float>(std::max(1, splashIcon_.height));
+        DrawCircleGradient(Vector2{640.0f, iconY}, 165.0f,
+                           Color{px::gold().r, px::gold().g, px::gold().b, A(55)},
+                           Color{px::gold().r, px::gold().g, px::gold().b, 0});
+        DrawTexturePro(splashIcon_,
+                       Rectangle{0, 0, static_cast<float>(splashIcon_.width),
+                                 static_cast<float>(splashIcon_.height)},
+                       Rectangle{640.0f - size * aspect * 0.5f, iconY + bob - size * 0.5f,
+                                 size * aspect, size},
+                       Vector2{0, 0}, 0.0f, Color{255, 255, 255, A(255)});
+    }
+
+    centered("DashPatti", 320.0f, 48, Color{px::cream().r, px::cream().g, px::cream().b, A(255)});
+    centered("10 Patti  |  C++17 + raylib", 382.0f, 19,
+             Color{px::gold().r, px::gold().g, px::gold().b, A(220)});
+    DrawRectangle(580, 386, 120, 2, Color{px::gold().r, px::gold().g, px::gold().b, A(110)});
+
+    const char* status = pending ? "Ready!" : kPrewarm[prewarmIndex_].status;
+    centered(status, 432.0f, 18,
+             Color{px::cream().r, px::cream().g, px::cream().b, A(220)});
+
+    // Progress bar: dim track, gold fill, passing shimmer, percent inside.
+    const Rectangle bar{460.0f, 470.0f, 360.0f, 22.0f};
+    px::rounded(Rectangle{bar.x - 2, bar.y - 2, bar.width + 4, bar.height + 4}, 13.0f,
+                Color{px::gold().r, px::gold().g, px::gold().b, A(55)});
+    px::rounded(bar, 11.0f, Color{12, 40, 38, A(255)});
+    const float fillW = bar.width * splashShown_;
+    if (fillW > bar.height) {
+        px::rounded(Rectangle{bar.x, bar.y, fillW, bar.height}, 11.0f,
+                    Color{px::gold().r, px::gold().g, px::gold().b, A(235)});
+        const float sweep = std::fmod(splashClock_ * 140.0f, fillW + 36.0f) - 36.0f;
+        const float x0 = std::max(bar.x + sweep, bar.x + 11.0f);
+        const float x1 = std::min(bar.x + sweep + 36.0f, bar.x + fillW - 11.0f);
+        if (x1 > x0) {
+            const int ix0 = static_cast<int>(x0), ix1 = static_cast<int>(x1);
+            const int mid = (ix0 + ix1) / 2;
+            const Color clear{255, 236, 170, 0};
+            const Color shine{255, 236, 170, A(90)};
+            if (mid > ix0) DrawRectangleGradientH(ix0, 473, mid - ix0, 16, clear, shine);
+            if (ix1 > mid) DrawRectangleGradientH(mid, 473, ix1 - mid, 16, shine, clear);
+        }
+    }
+    {
+        const std::string pct = std::to_string(percent) + "%";
+        const float px0 = 640.0f - i18n::widthRaw(pct, 15) * 0.5f;
+        i18n::drawRaw(pct, px0, 474.0f, 15, Color{px::ink().r, px::ink().g, px::ink().b, A(240)});
+    }
+
+    const int tipIdx = (splashTipSeed_ + static_cast<int>(splashClock_ / kSplashTipSeconds)) %
+                       kSplashTipCount;
+    const std::string tip = std::string("Tip: ") + kSplashTips[static_cast<size_t>(tipIdx)];
+    centered(tip.c_str(), 555.0f, 17,
+             Color{px::cream().r, px::cream().g, px::cream().b, A(205)});
+
+    if (splashClock_ > 1.0f) {
+        const float breathe = 0.8f + 0.2f * std::sin(splashClock_ * 3.0f);
+        centered("Click to skip", 620.0f, 15,
+                 Color{px::gold().r, px::gold().g, px::gold().b, A(235 * breathe)});
+    }
+
+    i18n::drawRaw("v1.0 - 10 Patti", 32, 686, 13,
+                  Color{px::cream().r, px::cream().g, px::cream().b, A(150)});
+    i18n::drawRaw("Powered by raylib", 1280 - 32 - i18n::widthRaw("Powered by raylib", 13), 686, 13,
+                  Color{px::cream().r, px::cream().g, px::cream().b, A(150)});
+    endDesignSpace();
+    EndDrawing();
+
+    if (!splashLeaving_) {
+        splashSkip_ |= IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || GetKeyPressed() != 0 ||
+                       GetTouchPointCount() > 0;
+        if (prewarmIndex_ >= kPrewarmCount &&
+            (splashClock_ >= kSplashMinSeconds || splashSkip_)) {
+            splashLeaving_ = true;
+        }
+    } else if (splashLeave_ >= 1.0f) {
+        splashActive_ = false;
+        UnloadRenderTexture(splashTarget_);
+        splashTarget_ = RenderTexture2D{};
+    }
+}
+
+// ------------------------------------------------------------------- home --
+
+// Native port of dashpatti_home.html on the fixed 1280x720 canvas, enlarged
+// to fill the space: kicker 13, title 72, fan 70x98 cards at 52px spread,
+// PLAY 728x88, row buttons 226x96. Cards use the shipped PNG faces
+// (assets/cards), actions keep the native scene wiring (PLAY -> Lobby,
+// row -> Settings/Stats/How-to, coin chip -> Profile).
+void App::drawHome() {
+    const float now = static_cast<float>(GetTime());
+    if (!splashActive_ && homeClock_ < 0.0f) homeClock_ = now;
+    const float clockStart = homeClock_ >= 0.0f ? homeClock_ : now - 10.0f;
+
+    const Color goldHi = px::goldHi();
+    const Color gold = px::gold();
+    const Color goldDark = px::goldDark();
+    const Color cream = px::cream();
+    const Color ink = px::ink();
+
+    // ---- drifting suit ghosts behind everything (.suit-bg, 26s alternate) --
+    drawSuitGhost("\xe2\x99\xa0", -30.0f, 45.0f, 360.0f, 0.0f);  // spade, top left
+    {
+        float w = i18n::widthRaw("\xe2\x99\xa5", 360);
+        drawSuitGhost("\xe2\x99\xa5", 1280.0f + 30.0f - w, 720.0f - 35.0f - 360.0f, 360.0f, 13.0f);
+    }
+
+    // ---- header: just the coin chip, which opens the profile screen ------
+    {
+        const float chipRight = 1280.0f - 24.0f;
+        float chipX = drawCoinChip(stats_.coins, chipRight, 8.0f, 35.0f, 17);
+        hits_.add("btn-profile",
+                  px::Rect{chipX, 8.0f, chipRight - chipX, 35.0f});
+    }
+
+    // ---- hero block, enlarged ~1.3x and re-centred ------------------------
+    const float kickerTop = 96.0f;
+    const float h1Top = 126.0f;
+    const float taglineTop = 247.0f;
+    const float fanTop = 300.0f;
+    const float fanH = 120.0f;
+    const float fanBottom = fanTop + fanH;
+    const float playTop = 442.0f;
+    const float rowTop = 544.0f;
+
+    {
+        std::string kicker = i18n::t("home_kicker");
+        for (char& ch : kicker) {
+            if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        drawTrackedCentered(kicker, 640.0f, kickerTop, 13, goldDark, 4.0f);
+    }
+
+    {
+        auto shadowedCentered = [&](const std::string& text, float top, int size, Color c,
+                                    float shadowDy, unsigned char shadowA) {
+            float w = i18n::widthRaw(text, size);
+            float x = 640.0f - w * 0.5f;
+            i18n::drawRaw(text, x, top + shadowDy, size,
+                          Color{0, 0, 0, shadowA});
+            i18n::drawRaw(text, x, top, size, c);
+        };
+        shadowedCentered(i18n::t("home_title"), h1Top, 72, goldHi, 4.0f, 90);
+        shadowedCentered(i18n::t("home_title_ne"), 200.0f, 40,
+                         Color{cream.r, cream.g, cream.b, 235}, 3.0f, 70);
+    }
+
+    {
+        std::string a = i18n::t("home_tagline_a");
+        std::string b = i18n::t("home_tagline_b");
+        std::string c = i18n::t("home_tagline_c");
+        Color dim{cream.r, cream.g, cream.b, 217};
+        float total = i18n::widthRaw(a, 19) + i18n::widthRaw(b, 19) + i18n::widthRaw(c, 19);
+        float pen = 640.0f - total * 0.5f;
+        i18n::drawRaw(a, pen, taglineTop, 19, dim);
+        pen += i18n::widthRaw(a, 19);
+        i18n::drawRaw(b, pen, taglineTop, 19, gold);
+        pen += i18n::widthRaw(b, 19);
+        i18n::drawRaw(c, pen, taglineTop, 19, dim);
+    }
+
+    // ---- card fan: A K Q J 10 9 8 7 6 6, the sixes are maal ----------------
+    {
+        struct FanCard {
+            int rank;
+            int suit;
+            bool maal;
+        };
+        static const FanCard kFan[10] = {
+            {1, S_Spade, false}, {13, S_Diamond, false}, {12, S_Heart, false},
+            {11, S_Club, false}, {10, S_Spade, false},  {9, S_Diamond, false},
+            {8, S_Heart, false}, {7, S_Spade, false},   {6, S_Heart, true},
+            {6, S_Spade, true},
+        };
+        const float cw = 70.0f, ch = 98.0f;
+        const float spread = 52.0f;
+        const float a = (spread / 46.0f) * 1.4f;                    // compact arc
+        const float lift = (9.0f * 9.0f / 4.0f) * a + 13.0f;        // max dip + safety
+        for (int i = 0; i < 10; ++i) {
+            float t = static_cast<float>(i) - 4.5f;
+            float x = t * spread;
+            float y = t * t * a - lift;
+            float rot = t * 5.5f;
+
+            // deal-in: .7s fade from 0, staggered .08s (backwards fill)
+            float du = std::clamp((now - clockStart - static_cast<float>(i) * 0.08f) / 0.7f,
+                                  0.0f, 1.0f);
+            float alpha = 1.0f - (1.0f - du) * (1.0f - du) * (1.0f - du);
+            // bob: 5s ease-in-out alternate, margin-bottom 0 -> 5px, staggered .45s
+            float bob = 0.0f;
+            float lt = now - static_cast<float>(i) * 0.45f;
+            if (lt > 0.0f) {
+                float ph = std::fmod(lt, 10.0f);
+                float u = ph < 5.0f ? ph / 5.0f : 1.0f - (ph - 5.0f) / 5.0f;
+                bob = 6.5f * smooth01(u);
+            }
+            unsigned char fade = static_cast<unsigned char>(alpha * 255.0f);
+
+            rlPushMatrix();
+            rlTranslatef(640.0f + x, fanBottom + y - bob, 0.0f);  // origin: 50% 100%
+            rlRotatef(rot, 0.0f, 0.0f, 1.0f);
+            Rectangle local{-cw * 0.5f, -ch, cw, ch};
+            // box-shadow 0 4px 10px rgba(0,0,0,.45)
+            px::rounded(Rectangle{local.x - 3, local.y + 3, cw + 6, ch + 6}, 9.0f,
+                        Color{0, 0, 0, static_cast<unsigned char>(70 * alpha)});
+            px::rounded(Rectangle{local.x, local.y + 5, cw, ch}, 6.5f,
+                        Color{0, 0, 0, static_cast<unsigned char>(110 * alpha)});
+            if (kFan[i].maal) {
+                px::rounded(Rectangle{local.x - 4, local.y - 4, cw + 8, ch + 8}, 10.0f,
+                            Color{gold.r, gold.g, gold.b, fade});
+            }
+            Card card{kFan[i].rank, kFan[i].suit};
+            if (!card_art::draw(card, local, Color{255, 255, 255, fade})) {
+                px::card(Vector2{0.0f, -ch * 0.5f}, cw, ch, card, 0);
+            }
+            if (kFan[i].maal) {
+                float tw = i18n::widthRaw("MAAL", 14);
+                float pillW = tw + 23.0f, pillH = 22.0f;
+                float pillX = -pillW * 0.5f, pillY = -ch - 14.0f;
+                px::rounded(Rectangle{pillX, pillY, pillW, pillH}, pillH * 0.5f,
+                            Color{gold.r, gold.g, gold.b, fade});
+                i18n::drawRaw("MAAL", pillX + (pillW - tw) * 0.5f, pillY + 2.5f, 14,
+                              Color{ink.r, ink.g, ink.b, fade});
+            }
+            rlPopMatrix();
+        }
+    }
+
+    // ---- actions: PLAY primary, then Settings / Stats / How to Play -------
+    {
+        Rectangle play{276.0f, playTop, 728.0f, 88.0f};
+        px::glow(play, 15.0f);
+        gradientRounded(play, 15.0f, goldHi, gold, goldDark);
+        px::roundedOutline(play, 15.0f, 1.0f, goldHi);
+        DrawRectangleRec(Rectangle{play.x + 15.0f, play.y + 1.0f, play.width - 30.0f, 1.0f},
+                         Color{255, 255, 255, 120});
+        drawTrackedCentered(i18n::t("home_play"), 640.0f, playTop + 14.0f, 25, ink, 1.14f);
+        drawCentered(i18n::t("home_play_sub"), 640.0f, playTop + 52.0f, 14,
+                     Color{cream.r, cream.g, cream.b, 166});
+        hits_.add("btn-start", px::Rect{play.x, play.y, play.width, play.height});
+
+        auto rowButton = [&](float x, const char* id, const char* icon, const char* labelKey,
+                             int kind) {
+            Rectangle r{x, rowTop, 226.0f, 96.0f};
+            px::rounded(r, 15.0f, Color{5, 20, 20, 179});
+            px::roundedOutline(r, 15.0f, 1.0f,
+                               Color{gold.r, gold.g, gold.b, 220});
+            float cx = x + 113.0f;
+            if (kind == 0) {  // gear: in the shipped DejaVu
+                drawCentered(icon, cx, rowTop + 14.0f, 22, cream);
+            } else if (kind == 1) {  // chart emoji: three drawn bars instead
+                float base = rowTop + 14.0f + 20.0f;
+                const float heights[3] = {10.0f, 17.0f, 13.0f};
+                const Color bars[3] = {gold, px::ok(), cream};
+                for (int b = 0; b < 3; ++b) {
+                    DrawRectangleRec(Rectangle{cx - 12.0f + static_cast<float>(b) * 9.0f,
+                                               base - heights[b], 5.0f, heights[b]},
+                                     bars[b]);
+                }
+                DrawRectangleRec(Rectangle{cx - 14.0f, base + 1.0f, 28.0f, 1.0f},
+                                 Color{cream.r, cream.g, cream.b, 140});
+            } else {  // red question mark (the mockup's ❓)
+                drawCentered(icon, cx, rowTop + 14.0f, 22, Color{232, 76, 60, 255});
+            }
+            drawCentered(i18n::t(labelKey), cx, rowTop + 52.0f, 18, cream);
+            hits_.add(id, px::Rect{r.x, r.y, r.width, r.height});
+        };
+        rowButton(276.0f, "btn-settings", "\xe2\x9a\x99", "home_settings", 0);
+        rowButton(527.0f, "btn-stats", "", "home_stats", 1);
+        rowButton(778.0f, "btn-howto", "?", "home_howto", 2);
+    }
+
+    // ---- footer -------------------------------------------------------------
+    {
+        Color dim{cream.r, cream.g, cream.b, 153};
+        std::string head = "v0.1.0 \xc2\xb7 \xc2\xa9 2026 \xc2\xb7 ";
+        std::string tail = i18n::t("home_footer");
+        float total = i18n::widthRaw(head, 14) + i18n::widthRaw(tail, 14);
+        float pen = 640.0f - total * 0.5f;
+        i18n::drawRaw(head, pen, 688.0f, 14, dim);
+        pen += i18n::widthRaw(head, 14);
+        i18n::drawRaw(tail, pen, 688.0f, 14, dim);
+    }
+}
+
+// ------------------------------------------------------- shared chrome --
+
+void App::drawScreenHeader(const char* titleKey, bool showChip) {
+    Color gold = px::gold();
+    Color cream = px::cream();
+    // Back arrow button: 52x46 ellipse at (44, 11).
+    DrawEllipse(70, 34, 26.0f, 23.0f, Color{5, 20, 20, 140});
+    DrawEllipseLines(70, 34, 26.0f, 23.0f, Color{gold.r, gold.g, gold.b, 115});
+    drawCentered("\xe2\x86\x90", 70.0f, 23.0f, 20, cream);
+    hits_.add("btn-back", px::Rect{44.0f, 11.0f, 52.0f, 46.0f});
+    drawTrackedLeft(i18n::t(titleKey), 112.0f, 19.0f, 26, gold, 0.5f);
+    if (showChip) {
+        float chipX = drawCoinChip(stats_.coins, 1248.0f, 11.0f, 40.0f, 19);
+        hits_.add("btn-profile", px::Rect{chipX, 11.0f, 1248.0f - chipX, 40.0f});
+    }
+}
+
+void App::showToast(const std::string& text) {
+    toastText_ = text;
+    toastUntil_ = static_cast<float>(GetTime()) + 1.9f;
+}
+
+void App::drawConfirmModal(const char* titleKey, const char* bodyKey, const char* okId,
+                           const char* cancelId) {
+    Color gold = px::gold();
+    Color cream = px::cream();
+    Color bodyTone{cream.r, cream.g, cream.b, 204};
+    const float sheetW = 480.0f, sheetX = (1280.0f - sheetW) * 0.5f;
+    float bodyH = drawRich(i18n::t(bodyKey), 0.0f, 0.0f, 420.0f, 17, 25.0f, bodyTone,
+                           false, false);
+    float sheetH = 30.0f + 34.0f + 8.0f + bodyH + 20.0f + 54.0f + 30.0f;
+    float sheetY = (720.0f - sheetH) * 0.5f;
+    DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{3, 10, 10, 184});
+    Rectangle sheet{sheetX, sheetY, sheetW, sheetH};
+    gradientRounded(sheet, 20.0f, Color{18, 63, 61, 255}, Color{18, 63, 61, 255},
+                    Color{10, 42, 43, 255});
+    px::roundedOutline(sheet, 20.0f, 1.0f, px::goldDark());
+    i18n::drawRaw(i18n::t(titleKey), sheetX + 30.0f, sheetY + 30.0f, 28, gold);
+    drawRich(i18n::t(bodyKey), sheetX + 30.0f, sheetY + 72.0f, 420.0f, 17, 25.0f,
+             bodyTone, false, true);
+    float by = sheetY + sheetH - 30.0f - 54.0f;
+    float bw = (sheetW - 60.0f - 12.0f) * 0.5f;
+    Rectangle cancel{sheetX + 30.0f, by, bw, 54.0f};
+    px::rounded(cancel, 14.0f, Color{5, 20, 20, 179});
+    px::roundedOutline(cancel, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 220});
+    drawCentered(i18n::t("set_cancel"), cancel.x + bw * 0.5f, by + 17.0f, 17, cream);
+    hits_.add(cancelId, px::Rect{cancel.x, cancel.y, cancel.width, cancel.height});
+    Rectangle ok{sheetX + 30.0f + bw + 12.0f, by, bw, 54.0f};
+    px::rounded(ok, 14.0f, Color{60, 18, 14, 115});
+    px::roundedOutline(ok, 14.0f, 1.0f, Color{201, 106, 90, 255});
+    drawCentered(i18n::t("set_reset_ok"), ok.x + bw * 0.5f, by + 17.0f, 17,
+                 Color{241, 185, 171, 255});
+    hits_.add(okId, px::Rect{ok.x, ok.y, ok.width, ok.height});
+}
+
+// --------------------------------------------------------------- settings --
+
+// Port of dashpatti_settings.html at 1280x720 (compact values measured
+// from the HTML): header 61, note, five 61px rows (stake 62), warn reset.
+void App::drawSettings() {
+    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawScreenHeader("settings_title", true);
+
+    Color gold = px::gold();
+    Color cream = px::cream();
+    drawCentered(i18n::t("set_note"), 640.0f, 80.0f, 16,
+                 Color{cream.r, cream.g, cream.b, 140});
+
+    const float rowX = 310.0f, rowW = 660.0f;
+    auto rowBg = [&](float y, float h) {
+        Rectangle r{rowX, y, rowW, h};
+        px::rounded(r, 14.0f, Color{5, 20, 20, 140});
+        px::roundedOutline(r, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+    };
+    auto rowLabels = [&](float y, const char* titleKey, const char* subKey) {
+        i18n::drawRaw(i18n::t(titleKey), rowX + 22.0f, y + 14.0f, 18, cream);
+        i18n::drawRaw(i18n::t(subKey), rowX + 22.0f, y + 44.0f, 14,
+                      Color{cream.r, cream.g, cream.b, 153});
+    };
+    auto segButton = [&](float x, float y, float w, float h, const std::string& label,
+                         bool selected, const char* id) {
+        Rectangle r{x, y, w, h};
+        if (selected) {
+            px::glow(r, 12.0f);
+            px::rounded(r, 12.0f, gold);
+            px::roundedOutline(r, 12.0f, 1.0f, px::goldHi());
+            drawCentered(label, x + w * 0.5f, y + 17.0f, 17, px::ink());
+        } else {
+            px::rounded(r, 12.0f, Color{5, 20, 20, 140});
+            px::roundedOutline(r, 12.0f, 1.0f, Color{gold.r, gold.g, gold.b, 102});
+            drawCentered(label, x + w * 0.5f, y + 17.0f, 17, cream);
+        }
+        hits_.add(id, px::Rect{x, y, w, h});
+    };
+
+    float y = 118.0f;
+    // Language
+    rowBg(y, 80.0f);
+    rowLabels(y, "set_lang_label", "set_lang_sub");
+    {
+        float h = 52.0f, cy = y + (80.0f - h) * 0.5f;
+        float wEn = i18n::widthRaw("EN", 17) + 38.0f;
+        float wNe = i18n::widthRaw("\xe0\xa4\xa8\xe0\xa5\x87\xe0\xa4\xaa\xe0\xa4\xbe\xe0\xa4\xb2\xe0\xa5\x80", 17) + 38.0f;
+        float x = rowX + rowW - 20.0f - (wEn + 10.0f + wNe);
+        segButton(x, cy, wEn, h, "EN", i18n::lang() == i18n::Lang::En, "btn-language-en");
+        segButton(x + wEn + 10.0f, cy, wNe, h,
+                  "\xe0\xa4\xa8\xe0\xa5\x87\xe0\xa4\xaa\xe0\xa4\xbe\xe0\xa4\xb2\xe0\xa5\x80",
+                  i18n::lang() == i18n::Lang::Ne, "btn-language-ne");
+    }
+    y += 92.0f;
+    // Stake slider (100..1000 step 50, saved on release)
+    rowBg(y, 80.0f);
+    rowLabels(y, "stake", "set_stake_sub");
+    {
+        float boxW = 330.0f, boxX = rowX + rowW - 20.0f - boxW;
+        std::string val = coinText(settings_.stake) + " \xe2\x82\xa8";
+        float vw = i18n::widthRaw(val, 19);
+        i18n::drawRaw(val, boxX + boxW - vw, y + 13.0f, 19, gold);
+        float trackY = y + 52.0f;
+        Vector2 m = uiMouse();
+        bool inside = m.x >= boxX - 5.0f && m.x <= boxX + boxW + 5.0f &&
+                      m.y >= trackY - 12.0f && m.y <= trackY + 16.0f;
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && inside) stakeDrag_ = true;
+        if (stakeDrag_) {
+            float p = std::clamp((m.x - boxX) / boxW, 0.0f, 1.0f);
+            int v = 100 + static_cast<int>(std::lround(p * 900.0f / 50.0f)) * 50;
+            v = std::max(kStakeMin, std::min(kStakeMax, v));
+            if (v != settings_.stake) {
+                settings_.stake = v;
+                room_.setStake(v);
+            }
+            if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                stakeDrag_ = false;
+                saveSettings();
+                showToast(i18n::t("set_saved"));
+            }
+        }
+        float prop = static_cast<float>(settings_.stake - 100) / 900.0f;
+        px::rounded(Rectangle{boxX, trackY, boxW, 6.0f}, 3.0f, Color{5, 20, 20, 179});
+        if (prop > 0.0f) {
+            px::rounded(Rectangle{boxX, trackY, boxW * prop, 6.0f}, 3.0f, gold);
+        }
+        float thumbX = boxX + boxW * prop;
+        DrawCircleV(Vector2{thumbX, trackY + 3.0f}, 12.0f, px::goldHi());
+        DrawCircleLines(static_cast<int>(thumbX), static_cast<int>(trackY + 3.0f), 12.0f,
+                        px::goldDark());
+    }
+    y += 92.0f;
+    // Music / SFX toggles
+    auto toggleRow = [&](float yy, const char* titleKey, const char* subKey, bool on,
+                         const char* id) {
+        rowBg(yy, 80.0f);
+        rowLabels(yy, titleKey, subKey);
+        float tw = 66.0f, th = 36.0f;
+        float tx = rowX + rowW - 20.0f - tw, ty = yy + (80.0f - th) * 0.5f;
+        Rectangle r{tx, ty, tw, th};
+        px::rounded(r, th * 0.5f, on ? px::goldDark() : Color{5, 20, 20, 179});
+        px::roundedOutline(r, th * 0.5f, 1.0f, Color{gold.r, gold.g, gold.b, 102});
+        float kr = 12.5f;
+        float kx = on ? tx + tw - 4.0f - kr : tx + 4.0f + kr;
+        DrawCircleV(Vector2{kx, ty + th * 0.5f}, kr, on ? px::goldHi() : cream);
+        hits_.add(id, px::Rect{tx, ty, tw, th});
+    };
+    toggleRow(y, "music", "set_music_sub", settings_.music, "btn-music");
+    y += 92.0f;
+    toggleRow(y, "sfx", "set_sfx_sub", settings_.sfx, "btn-sfx");
+    y += 92.0f;
+    // Speed segmented: Slow 0.5 / Normal 1.0 / Fast 1.5
+    rowBg(y, 80.0f);
+    rowLabels(y, "set_speed_label", "set_speed_sub");
+    {
+        float h = 52.0f, cy = y + (80.0f - h) * 0.5f;
+        const char* keys[3] = {"set_slow", "set_normal", "set_fast"};
+        const char* ids[3] = {"btn-speed-slow", "btn-speed-normal", "btn-speed-fast"};
+        float widths[3];
+        float total = 0.0f;
+        for (int i = 0; i < 3; ++i) {
+            widths[i] = i18n::widthRaw(i18n::t(keys[i]), 17) + 38.0f;
+            total += widths[i] + 10.0f;
+        }
+        total -= 10.0f;
+        float x = rowX + rowW - 20.0f - total;
+        bool sel[3] = {settings_.speed < 0.75f,
+                       settings_.speed >= 0.75f && settings_.speed <= 1.25f,
+                       settings_.speed > 1.25f};
+        for (int i = 0; i < 3; ++i) {
+            segButton(x, cy, widths[i], h, i18n::t(keys[i]), sel[i], ids[i]);
+            x += widths[i] + 10.0f;
+        }
+    }
+    y += 92.0f;
+    // Reset settings (warn)
+    {
+        Rectangle r{470.0f, y, 340.0f, 52.0f};
+        px::rounded(r, 14.0f, Color{60, 18, 14, 115});
+        px::roundedOutline(r, 14.0f, 1.0f, Color{201, 106, 90, 255});
+        drawResetLabel(i18n::t("set_reset"), 640.0f, y + 16.0f, 18,
+                       Color{241, 185, 171, 255});
+        hits_.add("btn-setreset-open", px::Rect{r.x, r.y, r.width, r.height});
+    }
+
+    drawScreenFooter();
+    if (resetSettingsModal_) {
+        drawConfirmModal("set_cr_title", "set_cr_body", "btn-setreset-ok",
+                         "btn-setreset-cancel");
+    }
+}
+
+// ------------------------------------------------------------------ stats --
+
+void App::drawStats() {
+    drawSuitGhost("\xe2\x99\xa3", 1280.0f + 26.0f - i18n::widthRaw("\xe2\x99\xa3", 300),
+                  72.0f, 300.0f, 9.0f);
+    drawScreenHeader("stats_title", true);
+
+    Color goldHi = px::goldHi();
+    Color gold = px::gold();
+    Color cream = px::cream();
+    drawCentered(i18n::t("st_note"), 640.0f, 78.0f, 16,
+                 Color{cream.r, cream.g, cream.b, 140});
+
+    // ---- lifetime values (matchWins/bestWins are persisted counters) -------
+    int matchWins = stats_.matchWins;
+    int best = stats_.matches > 0 ? stats_.bestWins : -1;
+    int totalRounds = stats_.matches * 4;
+    int rate = totalRounds > 0 ? (stats_.wins * 100 + totalRounds / 2) / totalRounds : 0;
+    int net = stats_.coinsWon - stats_.coinsLost;
+    struct Tile {
+        const char* label;
+        std::string value;
+        int tone;  // 0 gold-hi, 1 positive, 2 negative
+    };
+    std::string bestText = best >= 0 ? numberText(best) + "\xe2\x80\x93" +
+                                        numberText(4 - best)
+                                     : "\xe2\x80\x93";
+    Tile tiles[8] = {
+        {"st_matches", coinText(stats_.matches), 0},
+        {"st_match_wins", coinText(matchWins), 0},
+        {"st_rounds_won", coinText(stats_.wins), 0},
+        {"st_rate", numberText(rate) + "%", 0},
+        {"st_coins_won", signedCoins(stats_.coinsWon), 1},
+        {"st_coins_lost", signedCoins(-stats_.coinsLost), 2},
+        {"st_net", signedCoins(net), net >= 0 ? 1 : 2},
+        {"st_best", bestText, 0},
+    };
+
+    // ---- recent-match rows (newest first) -----------------------------------
+    struct RowData {
+        std::string cells[6];
+        int kind = 0;  // 0 draw, 1 won, 2 lost
+    };
+    std::vector<RowData> rows;
+    for (int idx = static_cast<int>(stats_.history.size()) - 1; idx >= 0; --idx) {
+        const MatchRecord& r = stats_.history[static_cast<size_t>(idx)];
+        RowData rd;
+        int matchNo = stats_.matches - static_cast<int>(stats_.history.size()) + idx + 1;
+        rd.cells[0] = "#" + numberText(std::max(1, matchNo));
+        rd.cells[1] = r.seats > 0 ? coinText(r.seats) + " " + i18n::t("st_players")
+                                  : std::string("\xe2\x80\x93");
+        if (!r.tally.empty()) {
+            for (size_t s = 0; s < r.tally.size(); ++s) {
+                if (s > 0) rd.cells[2] += "\xe2\x80\x93";
+                rd.cells[2] += numberText(r.tally[s]);
+            }
+        } else {
+            rd.cells[2] = "\xe2\x80\x93";
+        }
+        rd.cells[3] = numberText(r.roundWins) + " / 4";
+        if (r.result == "win") {
+            rd.kind = 1;
+            rd.cells[4] = i18n::t("st_res_won");
+        } else if (r.result == "lose") {
+            rd.kind = 2;
+            rd.cells[4] = i18n::t("st_res_lost");
+        } else {
+            rd.cells[4] = i18n::t("st_res_draw");
+        }
+        rd.cells[5] = r.tally.empty() ? std::string("\xe2\x80\x93")
+                                      : signedCoins(r.coinsDelta) + " \xe2\x82\xa8";
+        rows.push_back(rd);
+    }
+
+    // ---- layout (scroll view 276,93 728x572) --------------------------------
+    const Rectangle view{240.0f, 76.0f, 800.0f, 604.0f};
+    const float tileW = 188.0f, tileH = 80.0f, tileGap = 16.0f;
+    const float gridH = tileH * 2.0f + tileGap;
+    const char* headerKeys[6] = {"st_h_match", "st_h_table", "st_h_tally",
+                                 "st_h_myrounds", "st_h_result", "st_h_coins"};
+    float colW[6] = {0, 0, 0, 0, 0, 0};
+    for (int c = 0; c < 6; ++c) {
+        float w = trackedWidth(upperAscii(i18n::t(headerKeys[c])), 16, 1.04f);
+        for (const RowData& rd : rows) {
+            float cw = c == 2 ? trackedWidth(rd.cells[c], 17, 1.4f)
+                              : i18n::widthRaw(rd.cells[c], 17);
+            w = std::max(w, cw);
+        }
+        colW[c] = w + 30.0f;
+    }
+    {
+        float total = 0.0f;
+        for (float w : colW) total += w;
+        float extra = std::max(0.0f, 796.0f - total);
+        for (float& w : colW) w += extra / 6.0f;
+    }
+    const float headerRowH = 44.0f, rowH = 46.0f;
+    float tableH = headerRowH + rowH * static_cast<float>(std::max<size_t>(rows.size(), 1));
+    float contentH = 4.0f + gridH + 8.0f + 32.0f + tableH + 8.0f + 52.0f + 2.0f + 8.0f;
+    statsMax_ = std::max(0.0f, contentH - view.height);
+    statsScroll_ = std::clamp(statsScroll_, 0.0f, statsMax_);
+    dragScrollbar(view, statsScroll_, contentH);
+
+    beginScissorDesign(view);
+    auto atY = [&](float contentY) { return view.y + contentY - statsScroll_; };
+    // tiles
+    for (int i = 0; i < 8; ++i) {
+        float tx = view.x + 2.0f + static_cast<float>(i % 4) * (tileW + tileGap);
+        float ty = atY(4.0f + static_cast<float>(i / 4) * (tileH + tileGap));
+        Rectangle tile{tx, ty, tileW, tileH};
+        px::rounded(tile, 14.0f, Color{5, 20, 20, 140});
+        px::roundedOutline(tile, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+        Color vc = tiles[i].tone == 1 ? px::ok()
+                                      : tiles[i].tone == 2 ? Color{224, 138, 122, 255}
+                                                           : goldHi;
+        drawCentered(tiles[i].value, tx + tileW * 0.5f, ty + 12.0f, 27, vc);
+        drawCentered(i18n::t(tiles[i].label), tx + tileW * 0.5f, ty + 50.0f, 15,
+                     Color{cream.r, cream.g, cream.b, 166});
+    }
+    // recent matches
+    float h2Y = atY(4.0f + gridH + 8.0f);
+    i18n::drawRaw(i18n::t("st_recent"), view.x + 2.0f, h2Y, 24, gold);
+    float tableY = h2Y + 32.0f;
+    Rectangle tableBox{view.x + 2.0f, tableY, 796.0f, tableH};
+    px::rounded(tableBox, 16.0f, Color{5, 20, 20, 140});
+    px::roundedOutline(tableBox, 16.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+    {
+        float cx = tableBox.x;
+        for (int c = 0; c < 6; ++c) {
+            drawTrackedLeft(upperAscii(i18n::t(headerKeys[c])), cx + 14.0f,
+                            tableY + 10.0f, 16, px::goldDark(), 1.04f);
+            cx += colW[c];
+        }
+        DrawRectangleRec(Rectangle{tableBox.x + 1, tableY + headerRowH,
+                                   tableBox.width - 2, 1.0f},
+                         Color{gold.r, gold.g, gold.b, 76});
+        size_t rowCount = std::max<size_t>(rows.size(), 1);
+        for (size_t i = 0; i < rowCount; ++i) {
+            float ry = tableY + headerRowH + static_cast<float>(i) * rowH;
+            if (i + 1 < rowCount) {
+                DrawRectangleRec(Rectangle{tableBox.x + 1, ry + rowH,
+                                           tableBox.width - 2, 1.0f},
+                                 Color{gold.r, gold.g, gold.b, 31});
+            }
+            float cx2 = tableBox.x;
+            if (rows.empty()) {
+                i18n::drawRaw("-", cx2 + 14.0f, ry + 12.0f, 17,
+                              Color{cream.r, cream.g, cream.b, 179});
+                continue;
+            }
+            const RowData& rd = rows[i];
+            Color resColor = rd.kind == 1 ? px::ok()
+                                          : rd.kind == 2 ? Color{224, 138, 122, 255}
+                                                         : Color{cream.r, cream.g, cream.b, 179};
+            for (int c = 0; c < 6; ++c) {
+                Color tc = (c == 4 || c == 5) ? resColor : cream;
+                if (c == 2) {
+                    drawTrackedLeft(rd.cells[c], cx2 + 14.0f, ry + 12.0f, 17, tc, 1.4f);
+                } else {
+                    i18n::drawRaw(rd.cells[c], cx2 + 14.0f, ry + 12.0f, 17, tc);
+                }
+                cx2 += colW[c];
+            }
+        }
+    }
+    // reset stats & wallet (warn)
+    {
+        float ry = atY(4.0f + gridH + 8.0f + 32.0f + tableH + 8.0f + 2.0f);
+        float w = i18n::widthRaw(i18n::t("st_reset"), 17) + 48.0f;
+        Rectangle r{640.0f - w * 0.5f, ry, w, 52.0f};
+        px::rounded(r, 14.0f, Color{60, 18, 14, 115});
+        px::roundedOutline(r, 14.0f, 1.0f, Color{201, 106, 90, 255});
+        drawResetLabel(i18n::t("st_reset"), 640.0f, ry + 16.0f, 17,
+                       Color{241, 185, 171, 255});
+        hits_.add("btn-stats-reset", px::Rect{r.x, r.y, r.width, r.height});
+    }
+    EndScissorMode();
+    drawScrollbar(view, statsScroll_, contentH);
+
+    drawScreenFooter();
+    if (resetStatsModal_) {
+        drawConfirmModal("st_cr_title", "st_cr_body", "btn-streset-ok",
+                         "btn-streset-cancel");
+    }
+}
+
+// ---------------------------------------------------------------- profile --
+
+// Player identity and the coin wallet, opened from the coin chip: the balance
+// up front, the lifetime coin summary below and shortcuts into Settings/Stats.
+void App::drawProfile() {
+    drawSuitGhost("\xe2\x99\xa0", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 5.0f);
+    drawScreenHeader("home_brand", false);
+
+    Color goldHi = px::goldHi();
+    Color gold = px::gold();
+    Color cream = px::cream();
+    Color dim{cream.r, cream.g, cream.b, 166};
+
+    // ---- avatar + name -----------------------------------------------------
+    const Vector2 avatar{640.0f, 118.0f};
+    DrawCircleV(avatar, 52.0f, Color{5, 20, 20, 140});
+    DrawCircleLines(static_cast<int>(avatar.x), static_cast<int>(avatar.y), 52.0f,
+                    Color{gold.r, gold.g, gold.b, 130});
+    drawCentered("\xe2\x99\xa0", avatar.x, avatar.y - 30.0f, 54, goldHi);
+    drawCentered(i18n::t("home_brand"), 640.0f, 180.0f, 36, cream);
+    drawCentered(i18n::t("home_kicker"), 640.0f, 224.0f, 15,
+                 Color{gold.r, gold.g, gold.b, 166});
+
+    // ---- wallet ------------------------------------------------------------
+    int totalRounds = stats_.matches * 4;
+    int rate = totalRounds > 0 ? (stats_.wins * 100 + totalRounds / 2) / totalRounds : 0;
+    int net = stats_.coinsWon - stats_.coinsLost;
+
+    Rectangle wallet{310.0f, 252.0f, 660.0f, 120.0f};
+    px::rounded(wallet, 18.0f, Color{5, 20, 20, 140});
+    px::roundedOutline(wallet, 18.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+    i18n::drawRaw(i18n::t("stats_wallet"), wallet.x + 26.0f, wallet.y + 14.0f, 16, dim);
+    const Vector2 coin{wallet.x + 56.0f, wallet.y + 74.0f};
+    DrawCircleGradient(coin, 20.0f, goldHi, px::goldDark());
+    drawCentered("\xe2\x82\xa8", coin.x, coin.y - 9.0f, 18, px::wood());
+    i18n::drawRaw(coinText(stats_.coins), coin.x + 30.0f, wallet.y + 48.0f, 42, goldHi);
+    {
+        std::string val = signedCoins(net) + " \xe2\x82\xa8";
+        float right = wallet.x + wallet.width - 26.0f;
+        i18n::drawRaw(i18n::t("st_net"),
+                      right - i18n::widthRaw(i18n::t("st_net"), 15),
+                      wallet.y + 44.0f, 15, dim);
+        Color vc = net >= 0 ? px::ok() : Color{224, 138, 122, 255};
+        i18n::drawRaw(val, right - i18n::widthRaw(val, 20), wallet.y + 68.0f, 20, vc);
+    }
+
+    // ---- lifetime tiles ----------------------------------------------------
+    int best = stats_.matches > 0 ? stats_.bestWins : -1;
+    std::string bestText = best >= 0
+                               ? numberText(best) + "\xe2\x80\x93" + numberText(4 - best)
+                               : "\xe2\x80\x93";
+    struct Tile {
+        const char* label;
+        std::string value;
+        int tone;  // 0 gold-hi, 1 positive, 2 negative
+    };
+    Tile tiles[8] = {
+        {"st_coins_won", signedCoins(stats_.coinsWon), 1},
+        {"st_coins_lost", signedCoins(-stats_.coinsLost), 2},
+        {"st_net", signedCoins(net), net >= 0 ? 1 : 2},
+        {"st_matches", coinText(stats_.matches), 0},
+        {"st_match_wins", coinText(stats_.matchWins), 0},
+        {"st_rounds_won", coinText(stats_.wins), 0},
+        {"st_rate", numberText(rate) + "%", 0},
+        {"st_best", bestText, 0},
+    };
+    const float tileW = 188.0f, tileH = 80.0f, tileGap = 16.0f;
+    for (int i = 0; i < 8; ++i) {
+        float tx = 240.0f + static_cast<float>(i % 4) * (tileW + tileGap);
+        float ty = 392.0f + static_cast<float>(i / 4) * (tileH + tileGap);
+        Rectangle tile{tx, ty, tileW, tileH};
+        px::rounded(tile, 14.0f, Color{5, 20, 20, 140});
+        px::roundedOutline(tile, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+        Color vc = tiles[i].tone == 1 ? px::ok()
+                                       : tiles[i].tone == 2 ? Color{224, 138, 122, 255}
+                                                            : goldHi;
+        drawCentered(tiles[i].value, tx + tileW * 0.5f, ty + 12.0f, 27, vc);
+        drawCentered(i18n::t(tiles[i].label), tx + tileW * 0.5f, ty + 50.0f, 15,
+                     Color{cream.r, cream.g, cream.b, 166});
+    }
+
+    // ---- shortcuts ---------------------------------------------------------
+    auto navButton = [&](Rectangle r, const char* id, const char* labelKey, bool chartIcon) {
+        px::rounded(r, 14.0f, Color{5, 20, 20, 179});
+        px::roundedOutline(r, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 220});
+        float cx = r.x + r.width * 0.5f;
+        if (!chartIcon) {
+            drawCentered("\xe2\x9a\x99", cx, r.y + 12.0f, 22, cream);
+        } else {
+            float base = r.y + 12.0f + 22.0f;
+            const float heights[3] = {10.0f, 17.0f, 13.0f};
+            const Color bars[3] = {gold, px::ok(), cream};
+            for (int b = 0; b < 3; ++b) {
+                DrawRectangleRec(Rectangle{cx - 12.0f + static_cast<float>(b) * 9.0f,
+                                           base - heights[b], 5.0f, heights[b]},
+                                 bars[b]);
+            }
+            DrawRectangleRec(Rectangle{cx - 14.0f, base + 1.0f, 28.0f, 1.0f},
+                             Color{cream.r, cream.g, cream.b, 140});
+        }
+        drawCentered(i18n::t(labelKey), cx, r.y + 40.0f, 18, cream);
+        hits_.add(id, px::Rect{r.x, r.y, r.width, r.height});
+    };
+    navButton(Rectangle{320.0f, 590.0f, 310.0f, 64.0f}, "btn-settings", "home_settings", false);
+    navButton(Rectangle{650.0f, 590.0f, 310.0f, 64.0f}, "btn-stats", "home_stats", true);
+
+    drawScreenFooter();
+}
+
+// ----------------------------------------------------------------- how to --
+
+void App::drawHowTo() {
+    drawSuitGhost("\xe2\x99\xa5", -26.0f, 43.0f, 300.0f, 0.0f);
+    {
+        float w = i18n::widthRaw("\xe2\x99\xa0", 300);
+        drawSuitGhost("\xe2\x99\xa0", 1280.0f + 26.0f - w, 720.0f - 29.0f - 300.0f, 300.0f, 14.0f);
+    }
+    drawScreenHeader("howto_title", false);
+
+    Color gold = px::gold();
+    Color cream = px::cream();
+    Color paraTone{cream.r, cream.g, cream.b, 230};
+
+    const Rectangle view{240.0f, 76.0f, 800.0f, 596.0f};
+    const float cardX = 244.0f, cardW = 792.0f, inX = 264.0f, inW = 752.0f;
+
+    // Example groups (mini cards; kind 1 = maal gold, 2 = dimmed faltu, 3 = pure ring)
+    std::vector<ExGroup> ex1 = {
+        {{MiniCard{5, S_Diamond, 0}, MiniCard{6, S_Heart, 1}, MiniCard{6, S_Spade, 1},
+          MiniCard{6, S_Diamond, 1}, MiniCard{6, S_Club, 1}},
+         "howto_r1_tag"},
+    };
+    std::vector<ExGroup> ex3 = {
+        {{MiniCard{9, S_Spade, 0}, MiniCard{10, S_Spade, 0}, MiniCard{6, S_Heart, 1}},
+         "howto_r3_t1"},
+        {{MiniCard{7, S_Spade, 0}, MiniCard{7, S_Heart, 0}, MiniCard{7, S_Diamond, 0}},
+         "howto_r3_t2"},
+        {{MiniCard{8, S_Spade, 0}, MiniCard{8, S_Heart, 0}, MiniCard{8, S_Diamond, 0},
+          MiniCard{6, S_Diamond, 1}},
+         "howto_r3_t3"},
+        {{MiniCard{3, S_Heart, 0}, MiniCard{4, S_Heart, 0}, MiniCard{5, S_Heart, 0},
+          MiniCard{6, S_Heart, 0}},
+         "howto_r3_t4"},
+    };
+    std::vector<ExGroup> ex4 = {
+        {{MiniCard{1, S_Heart, 3}, MiniCard{2, S_Heart, 3}, MiniCard{3, S_Heart, 3}},
+         "howto_r4_t1"},
+        {{MiniCard{8, S_Spade, 0}, MiniCard{8, S_Heart, 0}, MiniCard{8, S_Diamond, 0},
+          MiniCard{6, S_Diamond, 1}},
+         "howto_r4_t2"},
+        {{MiniCard{9, S_Spade, 0}, MiniCard{10, S_Spade, 0}, MiniCard{6, S_Heart, 1}},
+         "howto_r4_t3"},
+        {{MiniCard{4, S_Club, 2}}, "howto_r4_t4"},
+    };
+
+    auto paraH = [&](const char* key) {
+        return drawRich(i18n::t(key), inX, 0.0f, inW, 16, 24.0f, paraTone, false, false);
+    };
+    auto callH = [&](const char* key) {
+        return 20.0f + drawRich(i18n::t(key), 0.0f, 0.0f, inW - 34.0f, 17, 26.0f, cream,
+                                false, false);
+    };
+    const float tableH = 44.0f + 4.0f * 44.0f;
+    const float headH = 46.0f;  // padding 12 + heading 24 + margin 10
+    float ruleH[6];
+    ruleH[0] = headH + paraH("howto_r1_p") + 10.0f +
+               layoutExamples(ex1, inX, 0.0f, inW, false) + 10.0f;
+    ruleH[1] = headH + paraH("howto_r2_p") + 10.0f;
+    ruleH[2] = headH + paraH("howto_r3_p") + 10.0f +
+               layoutExamples(ex3, inX, inX, inW, false) + 10.0f + callH("howto_r3_call") +
+               10.0f;
+    ruleH[3] = headH + paraH("howto_r4_p1") + 6.0f + paraH("howto_r4_p2") + 10.0f +
+               layoutExamples(ex4, inX, 0.0f, inW, false) + 10.0f + callH("howto_r4_call") +
+               10.0f;
+    ruleH[4] = headH + paraH("howto_r5_p") + 10.0f;
+    ruleH[5] = headH + paraH("howto_r6_p") + 8.0f + tableH + 10.0f;
+
+    float relY[6];
+    float cursor = 4.0f;
+    for (int i = 0; i < 6; ++i) {
+        relY[i] = cursor;
+        cursor += ruleH[i] + 8.0f;
+    }
+    float contentH = cursor - 8.0f + 10.0f;
+    howtoMax_ = std::max(0.0f, contentH - view.height);
+    howtoScroll_ = std::clamp(howtoScroll_, 0.0f, howtoMax_);
+    dragScrollbar(view, howtoScroll_, contentH);
+
+    static const char* kNums[6] = {"\xe0\xa5\xa7", "\xe0\xa5\xa8", "\xe0\xa5\xa9",
+                                   "\xe0\xa5\xaa", "\xe0\xa5\xab", "\xe0\xa5\xac"};
+    static const char* kHeadKeys[6] = {"howto_r1_h", "howto_r2_h", "howto_r3_h",
+                                       "howto_r4_h", "howto_r5_h", "howto_r6_h"};
+
+    beginScissorDesign(view);
+    for (int i = 0; i < 6; ++i) {
+        float cy = view.y + relY[i] - howtoScroll_;
+        Rectangle card{cardX, cy, cardW, ruleH[i]};
+        px::rounded(card, 12.0f, Color{5, 20, 20, 140});
+        px::roundedOutline(card, 12.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
+        float numW = i18n::widthRaw(kNums[i], 24);
+        i18n::drawRaw(kNums[i], inX, cy + 10.0f, 24, px::goldDark());
+        i18n::drawRaw(i18n::t(kHeadKeys[i]), inX + numW + 12.0f, cy + 13.0f, 21, gold);
+        float py = cy + headH;
+        auto drawPara = [&](const char* key, float textY) {
+            return drawRich(i18n::t(key), inX, textY, inW, 16, 24.0f, paraTone, false, true);
+        };
+        auto drawCallout = [&](const char* key, float textY) {
+            float h = callH(key);
+            px::rounded(Rectangle{inX, textY, inW, h}, 12.0f, Color{224, 180, 92, 20});
+            DrawRectangleRec(Rectangle{inX, textY, 4.0f, h}, gold);
+            drawRich(i18n::t(key), inX + 18.0f, textY + 11.0f, inW - 34.0f, 17, 26.0f,
+                     cream, false, true);
+            return h;
+        };
+        if (i == 0) {
+            py += drawPara("howto_r1_p", py) + 10.0f;
+            layoutExamples(ex1, inX, py, inW, true);
+        } else if (i == 1) {
+            drawPara("howto_r2_p", py);
+        } else if (i == 2) {
+            py += drawPara("howto_r3_p", py) + 10.0f;
+            py += layoutExamples(ex3, inX, py, inW, true) + 10.0f;
+            drawCallout("howto_r3_call", py);
+        } else if (i == 3) {
+            py += drawPara("howto_r4_p1", py) + 6.0f;
+            py += drawPara("howto_r4_p2", py) + 10.0f;
+            py += layoutExamples(ex4, inX, py, inW, true) + 10.0f;
+            drawCallout("howto_r4_call", py);
+        } else if (i == 4) {
+            drawPara("howto_r5_p", py);
+        } else {
+            py += drawPara("howto_r6_p", py) + 8.0f;
+            static const char* kPayKeys[4] = {"howto_pay1", "howto_pay2", "howto_pay3",
+                                              "howto_pay4"};
+            static const char* kTally[4] = {"3\xe2\x80\x93" "1\xe2\x80\x93" "0\xe2\x80\x93" "0",
+                                            "2\xe2\x80\x93" "2\xe2\x80\x93" "0\xe2\x80\x93" "0",
+                                            "2\xe2\x80\x93" "1\xe2\x80\x93" "1\xe2\x80\x93" "0",
+                                            "1\xe2\x80\x93" "1\xe2\x80\x93" "1\xe2\x80\x93" "1"};
+            float col1W = trackedWidth(upperAscii(i18n::t("howto_tbl_wins")), 15, 0.96f);
+            for (const char* t : kTally) {
+                col1W = std::max(col1W, i18n::widthRaw(t, 17));
+            }
+            col1W += 26.0f;
+            drawTrackedLeft(upperAscii(i18n::t("howto_tbl_wins")), inX + 14.0f, py + 11.0f,
+                            15, px::goldDark(), 0.96f);
+            drawTrackedLeft(upperAscii(i18n::t("howto_tbl_payout")), inX + col1W + 14.0f,
+                            py + 11.0f, 15, px::goldDark(), 0.96f);
+            DrawRectangleRec(Rectangle{inX, py + 44.0f, inW, 1.0f},
+                             Color{gold.r, gold.g, gold.b, 76});
+            for (int r = 0; r < 4; ++r) {
+                float ry = py + 44.0f + static_cast<float>(r) * 44.0f;
+                i18n::drawRaw(kTally[r], inX + 14.0f, ry + 11.0f, 17, cream);
+                i18n::drawRaw(i18n::t(kPayKeys[r]), inX + col1W + 14.0f, ry + 11.0f, 17,
+                              cream);
+                if (r < 3) {
+                    DrawRectangleRec(Rectangle{inX, ry + 44.0f, inW, 1.0f},
+                                     Color{gold.r, gold.g, gold.b, 31});
+                }
+            }
+        }
+    }
+    EndScissorMode();
+    drawScrollbar(view, howtoScroll_, contentH);
+
+    drawScreenFooter();
+}
+
+// ----------------------------------------------------------------- lobby --
+
+void App::drawLobby() {
+    px::title("lobby_title", 36.0f, 52);
+
+    px::label("lobby_table", px::Rect{200, 150, 400, 40}, 30, theme::textMain());
+    for (int i = 0; i < 3; ++i) {
+        int seats = i + 2;
+        std::string id = "btn-table-" + std::to_string(seats);
+        px::choice(hits_, id, px::Rect{200 + static_cast<float>(i) * 156, 196, 132, 64},
+                   numberText(seats), lobbySeats_ == seats, 30);
+    }
+
+    px::label("lobby_ai", px::Rect{200, 300, 400, 40}, 32, theme::textMain());
+    float y = 350.0f;
+    for (int seat = 1; seat < lobbySeats_; ++seat) {
+        float sx = 200.0f;
+        std::string number = std::to_string(seat + 1) + ".  ";
+        px::rawLabel(number, px::Rect{sx, y, 100, 40}, 27, theme::textDim());
+        sx += i18n::widthRaw(number, 27);
+        px::label(kSeatKeys[seat], px::Rect{sx, y, 340 - (sx - 200.0f), 40}, 27,
+                  theme::textDim());
+        std::string idDef = "btn-ai-" + std::to_string(seat) + "-0";
+        std::string idMc = "btn-ai-" + std::to_string(seat) + "-1";
+        px::choice(hits_, idDef, px::Rect{640, y - 10, 220, 56}, "ai_default",
+                   lobbyAi_[static_cast<size_t>(seat)] == 0, 24);
+        px::choice(hits_, idMc, px::Rect{880, y - 10, 250, 56}, "ai_montecarlo",
+                   lobbyAi_[static_cast<size_t>(seat)] == 1, 24);
+        y += 80.0f;
+    }
+
+    px::labelThen("lobby_stake", ": " + numberText(settings_.stake), px::Rect{200, 610, 500, 40},
+                  30, theme::gold());
+    px::button(hits_, "btn-lobby-start", px::Rect{940, 588, 280, 64}, "lobby_start", true, 28);
+    px::button(hits_, "btn-back", px::Rect{940, 664, 280, 44}, "back", true, 22);
+}
+
+
+// --------------------------------------------------------------- gameplay --
+
+void App::drawGameplay() {
+    // ---- the mockup table --------------------------------------------
+    px::GameplayView view;
+    view.roundNo = state_.roundNo;
+    view.roundsTotal = kRoundsPerMatch;
+    view.wins = state_.roundWins.empty() ? 0 : state_.roundWins[0];
+    view.stake = settings_.stake;
+    view.coins = state_.coins.empty() ? 0 : state_.coins[0];
+    view.seatCount = state_.seatCount;
+
+    static const char kAvatars[4] = {'Y', 'W', 'N', 'E'};
+    for (int seat = 0; seat < 4; ++seat) {
+        px::SeatView& s = view.seats[seat];
+        s.name = seat == 0 ? i18n::t("seat_you") : i18n::t(kSeatKeys[seat]);
+        s.initial = kAvatars[seat];
+        s.cards = seat == 0 ? static_cast<int>(state_.hand.size())
+                            : (seat < static_cast<int>(state_.counts.size())
+                                   ? state_.counts[static_cast<size_t>(seat)]
+                                   : 0);
+        s.roundWins = seat < static_cast<int>(state_.roundWins.size())
+                          ? state_.roundWins[static_cast<size_t>(seat)]
+                          : 0;
+        s.turn = state_.currentSeat == seat;
+    }
+
+    view.hand = &state_.hand;
+    view.selected = state_.selected;
+    view.maalRank = state_.maalRank;
+    view.stockCount = state_.stockCount;
+    view.faceUp = state_.faceUp ? &*state_.faceUp : nullptr;
+    view.discard = &state_.discardPile;
+    view.yourTurn = state_.ourTurn();
+    view.canDeclare = state_.canDeclare && state_.phase == Phase::AwaitDiscard;
+    view.canDraw = state_.phase == Phase::AwaitDraw;
+    view.canPickDiscard = state_.phase == Phase::AwaitDraw && !state_.discardPile.empty();
+    view.showDeclareHint = state_.canDeclare;
+    view.message = state_.message;
+    if (dragActive_) {
+        Vector2 mouse = uiMouse();
+        view.draggingCard = dragIndex_;
+        view.dragPos = Vector2{mouse.x + dragOffset_.x, mouse.y + dragOffset_.y};
+    }
+    view.hiddenCard = (fly_.active && flyIsDraw_) ? flyIndex_ : -1;
+    px::gameplay(view, hits_);
+
+    // ---- the card that is flying (drawn from the stock, thrown away) --
+    if (fly_.active) {
+        std::vector<px::HandSlot> slots = px::handSlots(state_.hand.size(), state_.selected);
+        if (flyIsDraw_ && flyIndex_ >= 0 && flyIndex_ < static_cast<int>(slots.size())) {
+            const px::HandSlot& slot = slots[static_cast<size_t>(flyIndex_)];
+            flyTo_ = Vector2{slot.topLeft.x + 50.0f, slot.topLeft.y + 71.0f};
+        } else if (!flyIsDraw_) {
+            flyTo_ = Vector2{700.0f, 374.0f};
+        }
+        float t = fly_.value();
+        Vector2 pos{flyFrom_.x + (flyTo_.x - flyFrom_.x) * t,
+                    flyFrom_.y + (flyTo_.y - flyFrom_.y) * t};
+        px::card(pos, 100.0f, 142.0f, flyCard_, state_.maalRank);
+    }
+
+    // ---- the declaration panel ---------------------------------------
+    if (showDeclare_ && !state_.plans.empty()) {
+        const MeldPlan& plan = state_.plans[static_cast<size_t>(declarePlan_)];
+        px::panel(px::Rect{240, 200, 800, 330}, theme::panel(), theme::gold());
+        px::label("game_declare", px::Rect{240, 215, 800, 34}, 28, theme::gold(),
+                     px::Align::Center);
+        const MeldGroup* groups[3] = {&plan.four, &plan.threeA, &plan.threeB};
+        float gx = 300.0f;
+        for (int g = 0; g < 3; ++g) {
+            for (size_t i = 0; i < groups[g]->cards.size(); ++i) {
+                int idx = groups[g]->cards[i];
+                if (idx < 0 || idx >= static_cast<int>(state_.hand.size())) continue;
+                px::card(Vector2{gx + static_cast<float>(i) * 66.0f, 320.0f}, 60, 84,
+                         state_.hand[static_cast<size_t>(idx)], state_.maalRank);
+            }
+            gx += 66.0f * static_cast<float>(groups[g]->cards.size()) + 26.0f;
+        }
+        if (plan.faltu >= 0 && plan.faltu < static_cast<int>(state_.hand.size())) {
+            px::card(Vector2{980, 320}, 60, 84, state_.hand[static_cast<size_t>(plan.faltu)],
+                     state_.maalRank);
+            px::label("game_faltu", px::Rect{930, 375, 100, 24}, 16, theme::textDim(),
+                         px::Align::Center);
+        }
+        px::rawLabel(numberText(declarePlan_ + 1) + " / " + numberText(static_cast<int>(state_.plans.size())),
+                     px::Rect{240, 380, 800, 24}, 18, theme::textDim(), px::Align::Center);
+        px::button(hits_, "btn-declare-next", px::Rect{330, 440, 160, 50}, ">");
+        px::button(hits_, "btn-declare-confirm", px::Rect{510, 440, 220, 50}, "game_declare");
+        px::button(hits_, "btn-declare-cancel", px::Rect{750, 440, 160, 50}, "game_no");
+    }
+
+    // ---- the round over overlay --------------------------------------
+    if (state_.phase == Phase::AwaitRoundNext) {
+        px::panel(px::Rect{340, 250, 600, 220}, theme::panel(), theme::gold());
+        px::label("game_round_over", px::Rect{340, 265, 600, 34}, 30, theme::gold(),
+                     px::Align::Center);
+        if (state_.roundWinner >= 0) {
+            px::label(kSeatKeys[state_.roundWinner], px::Rect{340, 310, 600, 30}, 22,
+                         theme::textMain(), px::Align::Center);
+        }
+        for (int seat = 0; seat < state_.seatCount && seat < 4; ++seat) {
+            int wins = (seat < static_cast<int>(state_.roundWins.size()))
+                           ? state_.roundWins[static_cast<size_t>(seat)]
+                           : 0;
+            for (int p = 0; p < kWinsToCollect; ++p) {
+                px::pip(px::Rect{430 + static_cast<float>(seat) * 120 + static_cast<float>(p) * 24, 350, 16, 16},
+                        p < wins, theme::gold());
+            }
+        }
+        px::button(hits_, "btn-nextround", px::Rect{500, 390, 280, 54}, "game_next_round");
+    }
+
+    // ---- the leave modal ---------------------------------------------
+    if (leaveModal_) {
+        DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{0, 0, 0, 140});
+        px::panel(px::Rect{440, 280, 400, 180}, theme::panel(), theme::gold());
+        px::label("game_leave_confirm", px::Rect{440, 300, 400, 30}, 24, theme::textMain(),
+                     px::Align::Center);
+        px::button(hits_, "btn-leave-yes", px::Rect{470, 360, 150, 50}, "game_yes");
+        px::button(hits_, "btn-leave-no", px::Rect{660, 360, 150, 50}, "game_no");
+    }
+}
+
+// -------------------------------------------------------------- match over --
+
+void App::drawMatchOver() {
+    px::title("game_match_over", 60.0f, 56);
+
+    px::panel(px::Rect{270, 170, 740, 320}, theme::panel(), theme::panelEdge());
+    if (state_.matchWinners.empty()) {
+        px::label("game_no_winner", px::Rect{270, 240, 740, 44}, 34, theme::textDim(),
+                  px::Align::Center);
+    } else {
+        px::label("game_winner", px::Rect{270, 236, 740, 44}, 34, theme::green(),
+                  px::Align::Center);
+        float nx = 320.0f;
+        for (int seat : state_.matchWinners) {
+            px::label(kSeatKeys[seat & 3], px::Rect{nx, 290, 180, 36}, 28, theme::green(),
+                      px::Align::Center);
+            nx += 180.0f;
+        }
+    }
+    int wallet = state_.coins.empty() ? 0 : state_.coins[0];
+    px::labelThen("game_coins", ": " + numberText(wallet), px::Rect{270, 340, 740, 36}, 28,
+                  theme::gold(), px::Align::Center);
+    px::labelThen("game_points", ": " + numberText(stats_.wins), px::Rect{270, 385, 740, 36},
+                  26, theme::textDim(), px::Align::Center);
+
+    px::button(hits_, "btn-newmatch", px::Rect{250, 540, 260, 74}, "game_new_match", true, 26);
+    px::button(hits_, "btn-stats", px::Rect{530, 540, 240, 74}, "home_stats", true, 26);
+    px::button(hits_, "btn-home", px::Rect{790, 540, 240, 74}, "game_home", true, 26);
+}
+
+// ----------------------------------------------------------------- actions --
+
+void App::startMatch() {
+    std::vector<SeatConfig> seats;
+    seats.push_back(SeatConfig{true, AiLevel::Default});
+    for (int i = 1; i < lobbySeats_; ++i) {
+        AiLevel level = lobbyAi_[static_cast<size_t>(i)] == 1 ? AiLevel::MonteCarlo : AiLevel::Default;
+        seats.push_back(SeatConfig{false, level});
+    }
+    room_.setSeats(seats);
+    room_.setHandler(0, [this](const Event& ev) {
+        state_.apply(ev);
+        if (ev.type == "deal") sound::playVariation("card_deal", 3);
+        else if (ev.type == "maal_set") sound::play("trump_picked");
+        else if (ev.type == "turn_start") {
+            if (ev.number == 0) sound::play("your_turn");
+        }
+        else if (ev.type == "card_drawn") sound::playVariation("card_deal", 3);
+        else if (ev.type == "card_discarded") sound::playVariation("card_play", 3);
+        else if (ev.type == "stock_reshuffled") sound::play("shuffle");
+        else if (ev.type == "declared") sound::play("trick_win");
+        else if (ev.type == "round_over") {
+            if (ev.number >= 0) sound::play(ev.number == 0 ? "round_win" : "round_lose");
+        }
+        else if (ev.type == "match_over") {
+            if (!ev.seats.empty()) {
+                bool won = std::find(ev.seats.begin(), ev.seats.end(), 0) != ev.seats.end();
+                sound::play(won ? "match_win" : "match_lose");
+            }
+        }
+        else if (ev.type == "coins") sound::play("ten_captured");
+        else if (ev.type == "error") sound::play("error");
+        if (ev.type == "coins") {
+            stats_.coins = ev.number;
+            statsStore_.save(stats_);
+        }
+        if (ev.type == "match_over") scene_ = Scene::MatchOver;
+        if (ev.type == "card_drawn" && ev.seat == 0 && !ev.cards.empty()) {
+            // the new card flies from the stock into the fan
+            flyIndex_ = static_cast<int>(state_.hand.size()) - 1;
+            flyCard_ = state_.hand.back();
+            flyIsDraw_ = true;
+            flyFrom_ = Vector2{342.0f, 374.0f};
+            fly_.start(0.0f, 1.0f, 0.32f / std::max(0.25f, settings_.speed));
+        }
+        if (ev.type == "card_discarded" && ev.seat == 0 && !ev.cards.empty()) {
+            // the discarded card flies onto the discard pile; flyFrom_ was
+            // captured by discardCard() before the card left the hand
+            flyIndex_ = -1;
+            flyCard_ = Card{ev.cards.back().rank, ev.cards.back().suit};
+            flyIsDraw_ = false;
+            fly_.start(0.0f, 1.0f, 0.26f / std::max(0.25f, settings_.speed));
+        }
+        if (ev.type == "match_over") {
+            stats_.matches += 1;
+            stats_.rounds += kRoundsPerMatch;
+            int wins = state_.roundWins.empty() ? 0 : state_.roundWins[0];
+            stats_.wins += wins;
+            MatchRecord rec;
+            rec.result = state_.matchWinners.empty()
+                             ? "none"
+                             : (std::find(state_.matchWinners.begin(), state_.matchWinners.end(), 0) !=
+                                        state_.matchWinners.end()
+                                    ? "win"
+                                    : "lose");
+            rec.stake = settings_.stake;
+            rec.roundWins = wins;
+            rec.coins = stats_.coins;
+            rec.seats = state_.seatCount;
+            rec.tally = state_.roundWins;
+            rec.coinsDelta = stats_.coins - walletBeforeMatch_;
+            if (rec.coinsDelta > 0) stats_.coinsWon += rec.coinsDelta;
+            else stats_.coinsLost += -rec.coinsDelta;
+            if (rec.result == "win") stats_.matchWins += 1;
+            stats_.bestWins = std::max(stats_.bestWins, wins);
+            stats_.history.push_back(rec);
+            if (stats_.history.size() > 20) stats_.history.erase(stats_.history.begin());
+            statsStore_.save(stats_);
+        }
+    });
+    room_.setStake(settings_.stake);
+    walletBeforeMatch_ = stats_.coins;
+    room_.setHumanCoins(stats_.coins);
+    state_.reset();
+    showDeclare_ = false;
+
+    Command cmd;
+    cmd.type = "start_match";
+    cmd.seat = 0;
+    cmd.number = static_cast<int>(seed_ & 0x7fffffffull);
+    transport_.send(cmd);
+    scene_ = Scene::Gameplay;
+}
+
+void App::nextRound() {
+    Command cmd;
+    cmd.type = "next_round";
+    cmd.seat = 0;
+    transport_.send(cmd);
+}
+
+void App::declareWithPlan(int index) {
+    if (index < 0 || index >= static_cast<int>(state_.plans.size())) return;
+    Command cmd;
+    cmd.type = "declare";
+    cmd.seat = 0;
+    cmd.plan = state_.plans[static_cast<size_t>(index)];
+    transport_.send(cmd);
+    showDeclare_ = false;
+}
+
+void App::discardCard(int index) {
+    if (state_.phase != Phase::AwaitDiscard) return;
+    if (index < 0 || index >= static_cast<int>(state_.hand.size())) return;
+    std::vector<px::HandSlot> slots = px::handSlots(state_.hand.size(), state_.selected);
+    if (index < static_cast<int>(slots.size())) {
+        flyFrom_ = Vector2{slots[static_cast<size_t>(index)].topLeft.x + 50.0f,
+                           slots[static_cast<size_t>(index)].topLeft.y + 71.0f};
+    }
+    Command cmd;
+    cmd.type = "discard";
+    cmd.seat = 0;
+    cmd.cardIndex = index;
+    transport_.send(cmd);
+    state_.selected = -1;
+}
+
+void App::onCardClick(int index) {
+    if (scene_ != Scene::Gameplay) return;
+    if (state_.phase != Phase::AwaitDiscard) return;
+    if (index < 0 || index >= static_cast<int>(state_.hand.size())) return;
+    if (state_.selected == index) {
+        discardCard(index);
+    } else {
+        state_.selected = index;
+    }
+}
+
+void App::onClick(const std::string& id) {
+    if (id == "btn-back" || id == "btn-home") sound::play("ui_back");
+    else if (id == "btn-music" || id == "btn-sfx" ||
+             id.rfind("btn-language", 0) == 0 || id.rfind("btn-speed-", 0) == 0 ||
+             id.rfind("btn-table-", 0) == 0 || id.rfind("btn-ai-", 0) == 0) {
+        sound::play("ui_toggle");
+    } else {
+        sound::play("ui_click");
+    }
+    if (id == "btn-start") { scene_ = Scene::Lobby; return; }
+    if (id == "btn-settings") { scene_ = Scene::Settings; return; }
+    if (id == "btn-stats") { scene_ = Scene::Stats; statsScroll_ = 0.0f; return; }
+    if (id == "btn-howto") { scene_ = Scene::HowTo; howtoScroll_ = 0.0f; return; }
+    if (id == "btn-quit") { quit_ = true; return; }
+    if (id == "btn-profile") {
+        profileReturn_ = scene_;
+        scene_ = Scene::Profile;
+        return;
+    }
+    if (id == "btn-back") {
+        scene_ = scene_ == Scene::Profile ? profileReturn_ : Scene::Home;
+        return;
+    }
+
+    if (id == "btn-stake-minus") {
+        settings_.stake = std::max(kStakeMin, settings_.stake - 50);
+        room_.setStake(settings_.stake);
+        saveSettings();
+        return;
+    }
+    if (id == "btn-stake-plus") {
+        settings_.stake = std::min(kStakeMax, settings_.stake + 50);
+        room_.setStake(settings_.stake);
+        saveSettings();
+        return;
+    }
+    if (id == "btn-music") {
+        settings_.music = !settings_.music;
+        sound::setMusicEnabled(settings_.music);
+        saveSettings();
+        showToast(i18n::t("set_saved"));
+        return;
+    }
+    if (id == "btn-sfx") {
+        settings_.sfx = !settings_.sfx;
+        sound::setSfxEnabled(settings_.sfx);
+        saveSettings();
+        showToast(i18n::t("set_saved"));
+        return;
+    }
+    if (id == "btn-speed-slow" || id == "btn-speed-normal" || id == "btn-speed-fast") {
+        settings_.speed = id == "btn-speed-slow" ? 0.5f : id == "btn-speed-fast" ? 1.5f : 1.0f;
+        room_.setAnimationSpeed(settings_.speed);
+        room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts * settings_.speed)));
+        saveSettings();
+        showToast(i18n::t("set_saved"));
+        return;
+    }
+    if (id == "btn-language-en" || id == "btn-language-ne") {
+        bool ne = id == "btn-language-ne";
+        i18n::setLang(ne ? i18n::Lang::Ne : i18n::Lang::En);
+        settings_.language = ne ? "ne" : "en";
+        saveSettings();
+        showToast(i18n::t("set_saved"));
+        return;
+    }
+    if (id == "btn-setreset-open") { resetSettingsModal_ = true; return; }
+    if (id == "btn-setreset-cancel") { resetSettingsModal_ = false; return; }
+    if (id == "btn-setreset-ok") {
+        settings_.stake = 200;
+        settings_.music = true;
+        settings_.sfx = true;
+        settings_.speed = 1.0f;  // language is kept, as in the mockup
+        room_.setStake(settings_.stake);
+        sound::setMusicEnabled(true);
+        sound::setSfxEnabled(true);
+        room_.setAnimationSpeed(1.0f);
+        room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts)));
+        saveSettings();
+        resetSettingsModal_ = false;
+        showToast(i18n::t("set_reset_done"));
+        return;
+    }
+    if (id == "btn-stats-reset") { resetStatsModal_ = true; return; }
+    if (id == "btn-streset-cancel") { resetStatsModal_ = false; return; }
+    if (id == "btn-streset-ok") {
+        stats_ = Stats{};
+        stats_.coins = 1000;
+        statsStore_.reset();
+        statsStore_.save(stats_);
+        room_.setHumanCoins(1000);
+        resetStatsModal_ = false;
+        showToast(i18n::t("st_reset_done"));
+        return;
+    }
+
+    if (id.rfind("btn-table-", 0) == 0) {
+        lobbySeats_ = std::max(2, std::min(4, std::atoi(id.c_str() + 10)));
+        return;
+    }
+    if (id.rfind("btn-ai-", 0) == 0 && id.size() >= 12) {
+        int seat = id[7] - '0';
+        int level = id[9] - '0';
+        if (seat >= 0 && seat < 4 && seat < lobbySeats_) lobbyAi_[static_cast<size_t>(seat)] = level;
+        return;
+    }
+    if (id == "btn-lobby-start") { startMatch(); return; }
+
+    if (id == "btn-draw") {
+        if (state_.phase != Phase::AwaitDraw) return;
+        Command cmd;
+        cmd.type = "draw";
+        cmd.seat = 0;
+        cmd.fromDiscard = false;
+        transport_.send(cmd);
+        return;
+    }
+    if (id == "btn-take-discard") {
+        if (state_.phase != Phase::AwaitDraw) return;
+        Command cmd;
+        cmd.type = "draw";
+        cmd.seat = 0;
+        cmd.fromDiscard = true;
+        transport_.send(cmd);
+        return;
+    }
+    if (id == "btn-declare") {
+        showDeclare_ = true;
+        declarePlan_ = 0;
+        return;
+    }
+    if (id == "btn-declare-confirm") { declareWithPlan(declarePlan_); return; }
+    if (id == "btn-declare-next") {
+        if (!state_.plans.empty()) {
+            declarePlan_ = (declarePlan_ + 1) % static_cast<int>(state_.plans.size());
+        }
+        return;
+    }
+    if (id == "btn-declare-cancel") { showDeclare_ = false; return; }
+    if (id == "btn-discard") {
+        if (state_.selected >= 0) discardCard(state_.selected);
+        return;
+    }
+    if (id == "btn-leave") { leaveModal_ = true; return; }
+    if (id == "btn-leave-yes") { leaveModal_ = false; scene_ = Scene::Home; return; }
+    if (id == "btn-leave-no") { leaveModal_ = false; return; }
+    if (id == "btn-nextround") { nextRound(); return; }
+    if (id == "btn-newmatch") { startMatch(); return; }
+    if (id == "btn-home") { scene_ = Scene::Home; return; }
+}
+
+}  // namespace dash

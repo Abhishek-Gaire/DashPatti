@@ -1,0 +1,10 @@
+-std=c++17
+-IDashPatti
+-IDashPatti/third_party
+-IDashPatti/core
+-IDashPatti/net
+-IDashPatti/client
+-IDashPatti/client_rl
+-IDashPatti/sim
+-IDashPatti/third_party/raylib/src
+-IDashPatti/third_party/raylib/src/external

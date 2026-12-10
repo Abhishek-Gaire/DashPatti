@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DashPatti
+Name[hi]=दस पत्ती
+Comment=10 Patti rummy-style card game
+Exec=dashpatti_rl_client --local
+Icon=dashpatti
+Terminal=false
+Categories=Game;CardGame;

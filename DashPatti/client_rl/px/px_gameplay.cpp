@@ -1,0 +1,382 @@
+// Pixel-perfect port of the gameplay mockup (gameplay.html) to the raylib
+// pixel UI.  Everything is laid out in the mockup's fixed 1280x720 space.
+#include "px_gameplay.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+#include "client_rl/card_art.hpp"
+#include "client_rl/i18n.hpp"
+#include "client_rl/px/px_style.hpp"
+#include "client_rl/theme.hpp"
+#include "rlgl.h"
+
+namespace dash::px {
+namespace {
+
+// ------------------------------------------------------------ metrics --
+constexpr float kCardW = 100.0f;
+constexpr float kCardH = 142.0f;
+constexpr float kHandY = 630.0f;     // top of an unselected hand card
+constexpr float kHandStep = 66.0f;   // horizontal distance between cards
+constexpr float kHandTilt = 3.2f;    // degrees per step
+constexpr float kOriginY = 2.4f * kCardH;  // transform-origin: 50% 240%
+
+float textW(const std::string& s, int size) { return i18n::widthRaw(s, size); }
+float keyW(const std::string& k, int size) { return i18n::width(k, size); }
+std::string tr(const std::string& key) { return i18n::t(key); }
+
+void text(const std::string& s, float x, float y, int size, Color c) {
+    i18n::drawRaw(s, x, y, size, c);
+}
+void keyText(const std::string& k, float x, float y, int size, Color c) {
+    i18n::draw(k, x, y, size, c);
+}
+void textCenter(const std::string& s, float cx, float y, int size, Color c) {
+    text(s, cx - textW(s, size) * 0.5f, y, size, c);
+}
+void keyCenter(const std::string& k, float cx, float y, int size, Color c) {
+    keyText(k, cx - keyW(k, size) * 0.5f, y, size, c);
+}
+
+// ------------------------------------------------------------ cards ----
+void cardFace(const Card& c, Rectangle dst, Color tint = WHITE) {
+    if (card_art::draw(c, dst, tint)) return;
+    // fallback: the old vector card
+    rounded(dst, 6.0f, theme::cardFace());
+    roundedOutline(dst, 6.0f, 1.0f, theme::cardEdge());
+    std::string rank(1, rankChar(c.rank));
+    text(rank, dst.x + 8.0f, dst.y + 10.0f, 22, theme::suitChar(c.suit));
+}
+
+void cardBack(Rectangle dst, Color tint = WHITE) {
+    if (card_art::drawBack(dst, tint)) return;
+    rounded(dst, 6.0f, theme::cardBack());
+    roundedOutline(dst, 6.0f, 1.0f, theme::accent());
+}
+
+void rotatedCard(const Card* c, Rectangle local, Vector2 pivot, float angleDeg) {
+    rlPushMatrix();
+    rlTranslatef(pivot.x, pivot.y, 0.0f);
+    rlRotatef(angleDeg, 0.0f, 0.0f, 1.0f);
+    if (c) cardFace(*c, local);
+    else cardBack(local);
+    rlPopMatrix();
+}
+
+// ----------------------------------------------------------- plates ----
+std::string plateSub(const SeatView& s) { return tr("game_pips") + " " + std::to_string(s.roundWins); }
+
+float plateWidth(const SeatView& s) {
+    float nameW = textW(s.name, 15);
+    float subW = textW(plateSub(s), 12);
+    float badgeW = textW(std::to_string(s.cards), 13) + 18.0f;
+    return 5.0f + 34.0f + 10.0f + std::max(nameW, subW) + 6.0f + badgeW + 16.0f + 2.0f;
+}
+
+void plate(const SeatView& s, float x, float y) {
+    const float w = plateWidth(s);
+    const float h = 46.0f;
+    Rectangle r{x, y, w, h};
+
+    if (s.turn) {
+        for (int i = 5; i >= 1; --i) {
+            float e = static_cast<float>(i) * 2.0f;
+            roundedOutline(Rectangle{x - e, y - e, w + 2.0f * e, h + 2.0f * e}, 23.0f + e, 2.0f,
+                           Color{gold().r, gold().g, gold().b,
+                                 static_cast<unsigned char>(30 + (5 - i) * 12)});
+        }
+    }
+    rounded(r, 23.0f, Color{5, 20, 20, 190});
+    roundedOutline(r, 23.0f, s.turn ? 2.0f : 1.0f,
+                   s.turn ? gold() : Color{gold().r, gold().g, gold().b, 90});
+
+    // avatar
+    Vector2 av{x + 5.0f + 17.0f, y + h * 0.5f};
+    DrawCircleV(av, 17.0f, wine());
+    DrawCircleLines(static_cast<int>(av.x), static_cast<int>(av.y), 17.0f, gold());
+    std::string letter(1, s.initial);
+    float lw = textW(letter, 15);
+    text(letter, av.x - lw * 0.5f, av.y - 8.0f, 15, cream());
+
+    // name + round wins
+    float tx = x + 5.0f + 34.0f + 10.0f;
+    text(s.name, tx, y + 8.0f, 15, cream());
+    text(plateSub(s), tx, y + 25.0f, 12, Color{cream().r, cream().g, cream().b, 180});
+
+    // card count badge
+    std::string cnt = std::to_string(s.cards);
+    float bw = textW(cnt, 13) + 18.0f;
+    Rectangle badge{x + w - 16.0f - bw, y + (h - 19.0f) * 0.5f, bw, 19.0f};
+    rounded(badge, 9.5f, gold());
+    float cw = textW(cnt, 13);
+    text(cnt, badge.x + (bw - cw) * 0.5f, badge.y + 3.0f, 13, ink());
+}
+
+// ------------------------------------------------------- opponent fan --
+void opponentFan(Vector2 center, int count, int mode) {
+    // mode: 0 = north (horizontal), 1 = west, 2 = east
+    const float w = 62.0f, h = 88.0f;
+    int n = std::min(count, 10);
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
+        float x = center.x - w * 0.5f;
+        float y = center.y - h * 0.5f;
+        float rot = 0.0f;
+        if (mode == 0) {
+            x += t * 26.0f;
+            y += std::fabs(t) * 2.0f;
+            rot = t * 4.0f;
+        } else if (mode == 1) {
+            x += std::fabs(t) * 2.0f;
+            y += t * 22.0f;
+            rot = 90.0f + t * 4.0f;
+        } else {
+            x -= std::fabs(t) * 2.0f;
+            y += t * 22.0f;
+            rot = -90.0f + t * 4.0f;
+        }
+        rlPushMatrix();
+        rlTranslatef(x + w * 0.5f, y + h * 0.5f, 0.0f);
+        rlRotatef(rot, 0.0f, 0.0f, 1.0f);
+        cardBack(Rectangle{-w * 0.5f, -h * 0.5f, w, h});
+        rlPopMatrix();
+    }
+}
+
+// -------------------------------------------------------- table centre --
+float hash01(int i, int salt) {
+    uint32_t h = static_cast<uint32_t>(i) * 374761393u + static_cast<uint32_t>(salt) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return static_cast<float>(h & 0xffffffu) / static_cast<float>(0xffffffu);
+}
+
+void stockPile(const GameplayView& v, HitMap& hits) {
+    const float x0 = 290.0f, y0 = 300.0f;
+    Rectangle pile{x0, y0, 104.0f, 148.0f};
+
+    // the face-up maal card peeks out sideways underneath the stock
+    if (v.faceUp) {
+        rlPushMatrix();
+        rlTranslatef(x0 + 52.0f, y0 + 148.0f, 0.0f);
+        rlRotatef(90.0f, 0.0f, 0.0f, 1.0f);
+        cardFace(*v.faceUp, Rectangle{-52.0f, -74.0f, 104.0f, 148.0f});
+        rlPopMatrix();
+    }
+    cardBack(Rectangle{x0 + 4.0f, y0 + 4.0f, 104.0f, 148.0f});
+    cardBack(Rectangle{x0 + 2.0f, y0 + 2.0f, 104.0f, 148.0f});
+    if (v.canDraw) glow(pile, 6.0f);
+    cardBack(pile);
+    if (v.canDraw) hits.add("btn-draw", Rect{x0, y0, 104.0f, 148.0f});
+
+    keyCenter("game_stock", x0 + 52.0f, 514.0f, 14, gold());
+    textCenter(std::to_string(v.stockCount) + " cards", x0 + 52.0f, 532.0f, 14,
+               Color{cream().r, cream().g, cream().b, 210});
+}
+
+void discardPile(const GameplayView& v, HitMap& hits) {
+    const float x0 = 648.0f, y0 = 300.0f;
+    Rectangle pile{x0, y0, 104.0f, 148.0f};
+    if (!v.discard || v.discard->empty()) {
+        roundedOutline(pile, 6.0f, 1.0f, Color{gold().r, gold().g, gold().b, 70});
+        return;
+    }
+
+    const int n = static_cast<int>(v.discard->size());
+    // Draw from the oldest card to the newest; the scatter of a card only
+    // depends on its age, so the pile stays stable while it grows.
+    for (int i = n - 1; i >= 0; --i) {
+        int age = n - 1 - i;
+        float ox = (hash01(age, 1) - 0.5f) * 300.0f;
+        float oy = (hash01(age, 2) - 0.5f) * 110.0f;
+        float rot = (hash01(age, 3) - 0.5f) * 240.0f;
+        Vector2 c{x0 + 52.0f + ox, y0 + 74.0f + oy};
+        rlPushMatrix();
+        rlTranslatef(c.x, c.y, 0.0f);
+        rlRotatef(rot, 0.0f, 0.0f, 1.0f);
+        cardFace((*v.discard)[static_cast<size_t>(i)], Rectangle{-52.0f, -74.0f, 104.0f, 148.0f});
+        rlPopMatrix();
+    }
+
+    if (v.canPickDiscard) {
+        glow(pile, 6.0f);
+        hits.add("btn-take-discard", Rect{x0, y0, 104.0f, 148.0f});
+    }
+}
+
+// the dashed pill that appears while a card is dragged onto the table
+void dropZone() {
+    Rectangle r{430.0f, 215.0f, 560.0f, 300.0f};
+    Color c{gold().r, gold().g, gold().b, 140};
+    float radius = 150.0f;
+    float x0 = r.x + radius, x1 = r.x + r.width - radius;
+    for (float x = x0; x < x1; x += 16.0f) {
+        float len = std::min(8.0f, x1 - x);
+        DrawLineEx(Vector2{x, r.y}, Vector2{x + len, r.y}, 2.0f, c);
+        DrawLineEx(Vector2{x, r.y + r.height}, Vector2{x + len, r.y + r.height}, 2.0f, c);
+    }
+    Vector2 left{r.x + radius, r.y + r.height * 0.5f};
+    Vector2 right{r.x + r.width - radius, r.y + r.height * 0.5f};
+    for (int i = 0; i < 60; i += 2) {
+        float a0 = 90.0f + static_cast<float>(i) * 3.0f;
+        DrawRing(left, radius - 1.0f, radius + 1.0f, a0, a0 + 3.0f, 6, c);
+        float b0 = 270.0f + static_cast<float>(i) * 3.0f;
+        DrawRing(right, radius - 1.0f, radius + 1.0f, b0, b0 + 3.0f, 6, c);
+    }
+}
+
+// -------------------------------------------------------------- hand ---
+void drawHandCard(const Card& c, const HandSlot& slot, bool selected, bool maal) {
+    rlPushMatrix();
+    rlTranslatef(slot.pivot.x, slot.pivot.y, 0.0f);
+    rlRotatef(slot.angleDeg, 0.0f, 0.0f, 1.0f);
+    Rectangle dst{-kCardW * 0.5f, -kOriginY, kCardW, kCardH};
+    cardFace(c, dst);
+    if (maal) roundedOutline(Rectangle{dst.x - 2, dst.y - 2, dst.width + 4, dst.height + 4}, 7.0f,
+                             2.0f, gold());
+    if (selected) roundedOutline(Rectangle{dst.x - 3, dst.y - 3, dst.width + 6, dst.height + 6}, 8.0f,
+                                 3.0f, WHITE);
+    rlPopMatrix();
+}
+
+void drawHand(const GameplayView& v) {
+    if (!v.hand) return;
+    std::vector<HandSlot> slots = handSlots(v.hand->size(), v.selected);
+    for (size_t i = 0; i < v.hand->size(); ++i) {
+        if (static_cast<int>(i) == v.draggingCard || static_cast<int>(i) == v.hiddenCard) continue;
+        const Card& c = (*v.hand)[i];
+        drawHandCard(c, slots[i], static_cast<int>(i) == v.selected, c.rank == v.maalRank);
+    }
+    if (v.draggingCard >= 0 && v.draggingCard < static_cast<int>(v.hand->size())) {
+        Rectangle dst{v.dragPos.x - kCardW * 0.5f, v.dragPos.y - kCardH * 0.5f, kCardW, kCardH};
+        cardFace((*v.hand)[static_cast<size_t>(v.draggingCard)], dst);
+    }
+}
+
+// ------------------------------------------------------------ prompt ---
+void prompt(const GameplayView& v) {
+    std::string key = v.yourTurn ? "game_your_turn" : "game_waiting";
+    float w = keyW(key, 18);
+    float x = 640.0f - w * 0.5f;
+    keyText(key, x + 1.0f, 198.0f, 18, Color{0, 0, 0, 160});
+    keyText(key, x, 196.0f, 18, cream());
+
+    float y = 222.0f;
+    if (v.showDeclareHint) {
+        keyCenter("game_you_can_declare", 640.0f, y, 16, ok());
+        y += 24.0f;
+    }
+    if (!v.message.empty()) {
+        textCenter(v.message, 640.0f, y, 15, Color{226, 106, 106, 255});
+    }
+}
+
+// ----------------------------------------------------------- actions ---
+void declareButton(const GameplayView& v, HitMap& hits) {
+    Rectangle r{1074.0f, 26.0f, 170.0f, 48.0f};
+    Color fill = v.canDeclare ? gold() : Color{gold().r, gold().g, gold().b, 110};
+    rounded(r, 12.0f, fill);
+    roundedOutline(r, 12.0f, 2.0f, v.canDeclare ? Color{246, 220, 160, 255} : Color{gold().r, gold().g, gold().b, 120});
+    float w = keyW("game_declare", 19);
+    keyText("game_declare", r.x + (r.width - w) * 0.5f, r.y + 14.0f, 19,
+            v.canDeclare ? ink() : Color{ink().r, ink().g, ink().b, 140});
+    if (v.canDeclare) hits.add("btn-declare", Rect{r.x, r.y, r.width, r.height});
+}
+
+void leaveButton(HitMap& hits) {
+    Vector2 c{1225.0f, 115.0f};
+    DrawCircleV(c, 19.0f, Color{5, 20, 20, 150});
+    DrawCircleLines(static_cast<int>(c.x), static_cast<int>(c.y), 19.0f, Color{gold().r, gold().g, gold().b, 120});
+    std::string glyph = "\xc3\x97";  // multiplication sign
+    float w = textW(glyph, 20);
+    text(glyph, c.x - w * 0.5f, c.y - 11.0f, 20, cream());
+    hits.add("btn-leave", Rect{c.x - 19.0f, c.y - 19.0f, 38.0f, 38.0f});
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------
+std::vector<HandSlot> handSlots(size_t count, int selected) {
+    std::vector<HandSlot> slots;
+    int n = static_cast<int>(count);
+    slots.reserve(count);
+    for (int i = 0; i < n; ++i) {
+        float t = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
+        HandSlot s;
+        s.topLeft.x = 640.0f - kCardW * 0.5f + t * kHandStep;
+        s.topLeft.y = kHandY - (i == selected ? 34.0f : 0.0f);
+        s.pivot = Vector2{s.topLeft.x + kCardW * 0.5f, s.topLeft.y + kOriginY};
+        s.angleDeg = t * kHandTilt;
+        slots.push_back(s);
+    }
+    return slots;
+}
+
+int handHitTest(size_t count, int selected, Vector2 mouse) {
+    std::vector<HandSlot> slots = handSlots(count, selected);
+    for (int i = static_cast<int>(slots.size()) - 1; i >= 0; --i) {
+        const HandSlot& s = slots[static_cast<size_t>(i)];
+        float a = -s.angleDeg * DEG2RAD;
+        float dx = mouse.x - s.pivot.x;
+        float dy = mouse.y - s.pivot.y;
+        float ux = dx * std::cos(a) - dy * std::sin(a) + s.pivot.x;
+        float uy = dx * std::sin(a) + dy * std::cos(a) + s.pivot.y;
+        if (ux >= s.topLeft.x && ux <= s.topLeft.x + kCardW && uy >= s.topLeft.y &&
+            uy <= s.topLeft.y + kCardH) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void gameplay(const GameplayView& view, HitMap& hits) {
+    drawTableBackground();
+
+    // ---- top bar -------------------------------------------------------
+    chip(36.0f, 26.0f, 150.0f, "game_round",
+         std::to_string(view.roundNo) + " / " + std::to_string(view.roundsTotal));
+    chip(194.0f, 26.0f, 150.0f, "stats_wins", std::to_string(view.wins));
+    chip(36.0f, 66.0f, 150.0f, "stake", std::to_string(view.stake));
+    chip(194.0f, 66.0f, 150.0f, "game_coins", std::to_string(view.coins));
+
+    // ---- seats ---------------------------------------------------------
+    // north
+    if (view.seatCount > 2) {
+        plate(view.seats[2], 640.0f - plateWidth(view.seats[2]) * 0.5f, 22.0f);
+        opponentFan(Vector2{640.0f, 128.0f}, view.seats[2].cards, 0);
+    }
+    // west
+    if (view.seatCount > 1) {
+        plate(view.seats[1], 34.0f, 190.0f);
+        opponentFan(Vector2{46.0f, 412.0f}, view.seats[1].cards, 1);
+    }
+    // east
+    if (view.seatCount > 3) {
+        float w = plateWidth(view.seats[3]);
+        plate(view.seats[3], 1280.0f - 34.0f - w, 190.0f);
+        opponentFan(Vector2{1234.0f, 412.0f}, view.seats[3].cards, 2);
+    }
+    // you
+    plate(view.seats[0], 36.0f, 720.0f - 30.0f - 46.0f);
+
+    // ---- prompt --------------------------------------------------------
+    prompt(view);
+
+    // ---- table centre --------------------------------------------------
+    stockPile(view, hits);
+    discardPile(view, hits);
+
+    // ---- hand ----------------------------------------------------------
+    if (view.draggingCard >= 0) dropZone();
+    drawHand(view);
+
+    // ---- actions -------------------------------------------------------
+    declareButton(view, hits);
+    leaveButton(hits);
+}
+
+void gameplayShutdown() { styleShutdown(); }
+
+}  // namespace dash::px
