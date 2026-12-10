@@ -1,0 +1,83 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Release signing is optional: read android/keystore.properties when it exists.
+// Debug builds keep working without it. See keystore.properties.example.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+android {
+    namespace = 'com.dashpatti.game'
+    compileSdk 36
+    buildToolsVersion '36.1.0'
+    // AGP 9 defaults to NDK 28; pin the one already installed locally.
+    ndkVersion = '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'com.dashpatti.game'
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+
+        externalNativeBuild {
+            cmake {
+                // The CMake project lives under src/main/cpp and reaches the
+                // C++ sources through DASHPATTI_ROOT (repo root, one above android/).
+                arguments '-DDASHPATTI_ROOT=' + rootProject.projectDir.parentFile.absolutePath
+                abiFilters 'arm64-v8a', 'x86_64'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version = '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            // Same assets as the desktop client (cards, sounds, Nepali atlas,
+            // strings). Raylib's patched fopen() finds them inside the APK at
+            // runtime; i18n/card_art also try the bare APK-root names.
+            assets.srcDirs = ['../../DashPatti/client_rl/assets', '../../DashPatti/tools', '../../DashPatti/assets']
+            // Launcher icons are kept once in DashPatti/assets/icons/.
+            res.srcDirs = ['src/main/res', '../../DashPatti/assets/icons/android/res']
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePropertiesFile.exists()) {
+                storeFile rootProject.file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+        }
+        release {
+            minifyEnabled false
+            if (keystorePropertiesFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    // Join screen "Scan QR": QR decoding only (open-source, offline). The camera
+    // itself is the phone's Camera2 API.
+    implementation 'com.google.zxing:core:3.5.3'
+}

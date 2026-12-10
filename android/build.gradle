@@ -1,0 +1,6 @@
+// #30: Gradle build for the native raylib client on Android.
+// The Android Gradle Plugin is resolved from the local Gradle cache / Google
+// Maven; the game itself is built by CMake through the NDK (see app/build.gradle).
+plugins {
+    id 'com.android.application' version '9.0.0' apply false
+}

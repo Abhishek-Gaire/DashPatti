@@ -1,0 +1,11 @@
+# Android build outputs
+.gradle/
+build/
+app/build/
+.cxx/
+app/.cxx/
+local.properties
+
+# Release signing secrets (see keystore.properties.example)
+keystore.properties
+*.jks
