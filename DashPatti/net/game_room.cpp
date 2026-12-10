@@ -25,7 +25,28 @@ void GameRoom::setStake(int stake) {
     stake_ = std::min(kStakeMax, std::max(kStakeMin, stake));
 }
 
-void GameRoom::submit(const Command& cmd) { queue_.push_back(cmd); }
+void GameRoom::submit(const Command& cmd) {
+    std::lock_guard<std::mutex> lock(submitMutex_);
+    queue_.push_back(cmd);
+}
+
+bool GameRoom::isHuman(int seat) const {
+    if (seats_.empty()) return seat == 0;  // legacy default before setSeats
+    return seat >= 0 && seat < static_cast<int>(seats_.size()) &&
+           seats_[static_cast<size_t>(seat)].human;
+}
+
+void GameRoom::setSeatCoins(int seat, int coins) {
+    if (seat < 0) return;
+    if (static_cast<int>(seatCoins_.size()) <= seat)
+        seatCoins_.resize(static_cast<size_t>(seat) + 1, -1);
+    seatCoins_[static_cast<size_t>(seat)] = coins;
+}
+
+void GameRoom::setSeatHuman(int seat, bool human) {
+    if (seat < 0 || seat >= static_cast<int>(seats_.size())) return;
+    seats_[static_cast<size_t>(seat)].human = human;
+}
 
 void GameRoom::emit(const Event& ev, int seat) {
     if (seat < 0 || seat >= static_cast<int>(handlers_.size())) return;
@@ -51,9 +72,14 @@ void GameRoom::emitAll(const Event& ev) {
 }
 
 void GameRoom::pump() {
-    while (!queue_.empty()) {
-        Command cmd = queue_.front();
-        queue_.pop_front();
+    std::deque<Command> pending;
+    {
+        std::lock_guard<std::mutex> lock(submitMutex_);
+        pending.swap(queue_);
+    }
+    while (!pending.empty()) {
+        Command cmd = pending.front();
+        pending.pop_front();
         handle(cmd);
     }
     deliver();
@@ -63,6 +89,13 @@ void GameRoom::handle(const Command& cmd) {
     if (verbose_) printf("CMD %s\n", cmd.type.c_str());
 
     if (cmd.type == "start_match") {
+        if (cmd.seat != hostSeat_) {
+            Event ev;
+            ev.type = "error";
+            ev.text = "only the host can start the match";
+            emit(ev, cmd.seat);
+            return;
+        }
         startMatch(cmd);
         return;
     }
@@ -74,6 +107,13 @@ void GameRoom::handle(const Command& cmd) {
         return;
     }
     if (cmd.type == "next_round") {
+        if (cmd.seat != hostSeat_) {
+            Event ev;
+            ev.type = "error";
+            ev.text = "only the host can advance the round";
+            emit(ev, cmd.seat);
+            return;
+        }
         if (session_.roundNo() >= kRoundsPerMatch) {
             endMatch();
         } else {
@@ -100,7 +140,7 @@ void GameRoom::handle(const Command& cmd) {
         for (int s = 0; s < session_.seatCount(); ++s) {
             ev.counts[static_cast<size_t>(s)] = static_cast<int>(session_.hand(s).size());
         }
-        if (cmd.seat == 0 && session_.hand(cmd.seat).size() > before) {
+        if (isHuman(cmd.seat) && session_.hand(cmd.seat).size() > before) {
             // Only the drawn card travels - and only to its owner.
             const Card& c = session_.hand(cmd.seat).back();
             ev.cards.push_back(CardInfo{c.rank, c.suit, c.rank == session_.maalRank()});
@@ -191,6 +231,7 @@ void GameRoom::handle(const Command& cmd) {
             matchEnded_ = false;
             Command fresh;
             fresh.type = "start_match";
+            fresh.seat = hostSeat_;
             fresh.number = session_.seed();
             handle(fresh);
         }
@@ -220,13 +261,20 @@ void GameRoom::startMatch(const Command& cmd) {
     started_ = true;
     roundEnded_ = false;
     matchEnded_ = false;
-    session_.player(0).coins = humanCoins_;
+    for (size_t i = 0; i < seats_.size(); ++i) {
+        // Human seats start from the wallet their client reported; AI
+        // seats get the session default (their transfers are topped up).
+        int wallet = i < seatCoins_.size() ? seatCoins_[i] : -1;
+        session_.player(static_cast<int>(i)).coins = wallet >= 0 ? wallet : 1000;
+    }
 
     Event welcome;
     welcome.type = "welcome";
     welcome.seats.resize(seats_.size());
+    welcome.counts.resize(seats_.size());  // human flags, parallel to seats[]
     for (size_t i = 0; i < seats_.size(); ++i) {
         welcome.seats[i] = seats_[i].level == AiLevel::MonteCarlo ? 1 : 0;
+        welcome.counts[i] = seats_[i].human ? 1 : 0;
     }
     emitAll(welcome);
 
@@ -252,8 +300,8 @@ void GameRoom::startRound() {
     for (int s = 0; s < session_.seatCount(); ++s) {
         Event ev = base;
         ev.seat = s;
-        if (s == 0) {
-            for (const Card& c : session_.hand(0)) {
+        if (isHuman(s)) {
+            for (const Card& c : session_.hand(s)) {
                 ev.cards.push_back(CardInfo{c.rank, c.suit, c.rank == session_.maalRank()});
             }
         }
@@ -291,7 +339,6 @@ void GameRoom::endRound() {
 void GameRoom::endMatch() {
     matchEnded_ = true;
     auto transfers = session_.finishMatch();
-    humanCoins_ = session_.player(0).coins;
 
     Event ev;
     ev.type = "match_over";
@@ -299,13 +346,21 @@ void GameRoom::endMatch() {
     ev.number = session_.roundNo();
     emitAll(ev);
 
-    Event coins;
-    coins.type = "coins";
-    for (const CoinTransfer& t : transfers) {
-        coins.transfers.push_back(TransferInfo{t.from, t.to, t.amount, t.topUp});
+    // One coins event per seat, each carrying that seat's final wallet, so
+    // every client persists its own balance. The same finals seed the next
+    // match's starting wallets.
+    for (int s = 0; s < session_.seatCount(); ++s) {
+        Event coins;
+        coins.type = "coins";
+        coins.seat = s;
+        for (const CoinTransfer& t : transfers) {
+            coins.transfers.push_back(TransferInfo{t.from, t.to, t.amount, t.topUp});
+        }
+        coins.number = session_.player(s).coins;
+        if (s < static_cast<int>(seatCoins_.size()))
+            seatCoins_[static_cast<size_t>(s)] = coins.number;
+        emit(coins, s);
     }
-    coins.number = humanCoins_;
-    emitAll(coins);
 }
 
 void GameRoom::applyAiAction(const AiAction& action, int seat) {
@@ -335,7 +390,7 @@ void GameRoom::applyAiAction(const AiAction& action, int seat) {
 void GameRoom::runAiIfNeeded() {
     if (!started_ || roundEnded_ || matchEnded_) return;
     int seat = session_.currentSeat();
-    if (seat == 0) return;  // the human plays seat 0
+    if (isHuman(seat)) return;  // human seats are driven by their commands
     if (seat < 0 || seat >= static_cast<int>(policies_.size())) return;
     AiAction action = policies_[static_cast<size_t>(seat)]->chooseAction(session_, seat);
     applyAiAction(action, seat);

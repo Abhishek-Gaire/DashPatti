@@ -20,14 +20,24 @@ add_library(dashpatti_core STATIC
     core/ai.cpp)
 target_include_directories(dashpatti_core PUBLIC core ${CMAKE_CURRENT_SOURCE_DIR})
 
-# net: seat routing, the event vocabulary and the stores.
+# net: seat routing, the event vocabulary, the stores and the multiplayer
+# transports (TCP/Bluetooth relay, discovery, QR).
 add_library(dashpatti_net STATIC
     net/game_room.cpp
     net/json_lite.cpp
     net/settings_store.cpp
-    net/stats_store.cpp)
+    net/stats_store.cpp
+    net/wire.cpp
+    net/tcp_transport.cpp
+    net/client_transport.cpp
+    net/host_address.cpp)
 target_include_directories(dashpatti_net PUBLIC net ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dashpatti_net PUBLIC dashpatti_core)
+find_package(Threads REQUIRED)
+target_link_libraries(dashpatti_net PUBLIC Threads::Threads)
+if(WIN32)
+    target_link_libraries(dashpatti_net PUBLIC ws2_32)
+endif()
 
 # the headless AI-vs-AI simulator
 add_executable(dashpatti_sim sim/sim_main.cpp sim/simulator.cpp)
@@ -50,6 +60,11 @@ if(DASHPATTI_BUILD_TESTS)
     target_include_directories(dashpatti_room_tests PRIVATE third_party .)
     target_link_libraries(dashpatti_room_tests PRIVATE dashpatti_net)
     add_test(NAME room COMMAND dashpatti_room_tests)
+
+    add_executable(dashpatti_net_tests tests/test_main.cpp tests/test_net.cpp)
+    target_include_directories(dashpatti_net_tests PRIVATE third_party . client_rl)
+    target_link_libraries(dashpatti_net_tests PRIVATE dashpatti_net)
+    add_test(NAME net COMMAND dashpatti_net_tests)
 endif()
 
 if(DASHPATTI_BUILD_RAYLIB)
@@ -71,6 +86,11 @@ if(DASHPATTI_BUILD_RAYLIB)
         client_rl/px/px_gameplay.cpp)
     target_include_directories(dashpatti_rl_client PRIVATE client_rl .)
     target_link_libraries(dashpatti_rl_client PRIVATE dashpatti_net raylib)
+    if(ANDROID)
+        # JNI entry points (Bluetooth + IME); the Android app builds through
+        # android/app/src/main/cpp/CMakeLists.txt instead.
+        target_sources(dashpatti_rl_client PRIVATE client_rl/android_bluetooth.cpp)
+    endif()
 
     if(WIN32)
         # dashpatti.rc references dashpatti.ico in the same directory.

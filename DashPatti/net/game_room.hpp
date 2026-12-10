@@ -2,6 +2,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -56,8 +57,21 @@ public:
     void setAnimationSpeed(float s) { speed_ = s; }
     float animationSpeed() const { return speed_; }
     void setVerbose(bool v) { verbose_ = v; }
-    void setHumanCoins(int coins) { humanCoins_ = coins; }
-    int humanCoins() const { return humanCoins_; }
+    // Wallet applied to a seat's session player at match start (-1 = unset,
+    // the session default is used). Thread-safe: may be called from the
+    // hosting thread when a remote player joins or disconnects.
+    void setSeatCoins(int seat, int coins);
+    void setHumanCoins(int coins) { setSeatCoins(0, coins); }
+    int humanCoins() const {
+        return seatCoins_.empty() ? 0 : seatCoins_[0];
+    }
+    // Only the host seat may start a match or advance to the next round.
+    void setHostSeat(int seat) { hostSeat_ = seat; }
+    int hostSeat() const { return hostSeat_; }
+    // Flip a seat between human and AI mid-stream (e.g. a remote player
+    // disconnected, so the AI takes over their seat). Hosting thread only.
+    void setSeatHuman(int seat, bool human);
+    bool seatHuman(int seat) const { return isHuman(seat); }
 
 private:
     void emit(const Event& ev, int seat);
@@ -70,11 +84,13 @@ private:
     void endMatch();
     void runAiIfNeeded();
     void applyAiAction(const AiAction& action, int seat);
+    bool isHuman(int seat) const;
 
     GameSession session_;
     std::vector<SeatConfig> seats_;
     std::vector<Handler> handlers_;
     std::vector<EventQueue> queues_;  // one per seat, drained once per frame
+    mutable std::mutex submitMutex_;  // submit() may run on a transport thread
     std::deque<Command> queue_;
     std::vector<std::unique_ptr<AiPolicy>> policies_;
     std::vector<uint64_t> policySeeds_;
@@ -85,7 +101,8 @@ private:
     int aiPlayouts_ = kMcPlayouts;
     float speed_ = 1.0f;
     bool verbose_ = false;
-    int humanCoins_ = 0;
+    std::vector<int> seatCoins_;  // per-seat starting wallets, -1 = unset
+    int hostSeat_ = 0;
     float aiDelay_ = 0.0f;
     uint64_t seed_ = 0;
 };

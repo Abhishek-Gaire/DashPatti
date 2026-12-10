@@ -6,6 +6,7 @@
 #include "net/game_room.hpp"
 #include "net/settings_store.hpp"
 #include "net/stats_store.hpp"
+#include "net/wire.hpp"
 
 using namespace dash;
 
@@ -191,4 +192,143 @@ TEST_CASE("room: the settings and the stats round-trip") {
     REQUIRE(loadedStats.history.size() == 1);
     CHECK(loadedStats.history[0].result == "win");
     CHECK(statsStore.reset());
+}
+
+TEST_CASE("wire: events and commands round-trip through JSON frames") {
+    Event ev;
+    ev.type = "declared";
+    ev.seat = 2;
+    ev.number = 7;
+    ev.text = "hi";
+    ev.cards = {{6, 1, true}, {9, 0, false}};
+    ev.groups = {{{1, 2, false}}, {{3, 3, false}, {4, 3, false}}};
+    ev.counts = {10, 11};
+    ev.seats = {2, 0};
+    ev.transfers = {{1, 2, 200, true}};
+
+    std::string stream = encodeFrame(eventMessage(ev)) + encodeFrame(pingMessage());
+    std::vector<std::string> frames;
+    std::string buffer = stream.substr(0, stream.size() / 2);  // partial frame waits
+    CHECK(decodeFrames(buffer, frames) == FrameStatus::NeedMore);
+    CHECK(frames.empty());
+    buffer += stream.substr(stream.size() / 2);
+    CHECK(decodeFrames(buffer, frames) == FrameStatus::Ok);
+    REQUIRE(frames.size() == 2);
+
+    Event decoded;
+    REQUIRE(parseEventMessage(frames[0], decoded));
+    CHECK(decoded.type == "declared");
+    CHECK(decoded.seat == 2);
+    CHECK(decoded.number == 7);
+    CHECK(decoded.text == "hi");
+    REQUIRE(decoded.cards.size() == 2);
+    CHECK(decoded.cards[0].maal);
+    CHECK(decoded.groups.size() == 2);
+    CHECK(decoded.counts == std::vector<int>({10, 11}));
+    CHECK(decoded.transfers.size() == 1);
+    CHECK(decoded.transfers[0].topUp);
+    CHECK(messageType(frames[1]) == "ping");
+    CHECK(!parseEventMessage(frames[1], decoded));
+
+    Command cmd;
+    cmd.type = "declare";
+    cmd.seat = 3;
+    cmd.fromDiscard = true;
+    cmd.cardIndex = 4;
+    cmd.number = 99;
+    cmd.plan.four.cards = {0, 1, 2, 3};
+    cmd.plan.threeA.cards = {4, 5, 6};
+    cmd.plan.threeB.cards = {7, 8, 9};
+    cmd.plan.faltu = 10;
+    Command roundTrip;
+    REQUIRE(parseCommandMessage(commandMessage(cmd), roundTrip));
+    CHECK(roundTrip.type == "declare");
+    CHECK(roundTrip.seat == 3);
+    CHECK(roundTrip.fromDiscard);
+    CHECK(roundTrip.cardIndex == 4);
+    CHECK(roundTrip.number == 99);
+    CHECK(roundTrip.plan.four.cards == std::vector<int>({0, 1, 2, 3}));
+    CHECK(roundTrip.plan.threeB.cards == std::vector<int>({7, 8, 9}));
+    CHECK(roundTrip.plan.faltu == 10);
+}
+
+TEST_CASE("room: remote human seats are dealt their own cards and not AI-driven") {
+    GameRoom room;
+    std::vector<SeatConfig> seats;
+    seats.push_back(SeatConfig{true, AiLevel::Default});   // host seat
+    seats.push_back(SeatConfig{true, AiLevel::Default});   // remote player
+    seats.push_back(SeatConfig{false, AiLevel::Default});  // AI fill
+    room.setSeats(seats);
+    Recorder r0, r1, r2;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [&](const Event& ev) { r1(ev); });
+    room.setHandler(2, [&](const Event& ev) { r2(ev); });
+    room.setSeatCoins(1, 777);
+
+    Command start;
+    start.type = "start_match";
+    start.seat = 0;
+    start.number = 1234;
+    room.submit(start);
+    room.pump();
+
+    // Both humans receive their own ten cards; the AI seat receives none.
+    REQUIRE(r0.find("deal") != nullptr);
+    REQUIRE(r1.find("deal") != nullptr);
+    CHECK(r0.find("deal")->cards.size() == 10);
+    CHECK(r1.find("deal")->cards.size() == 10);
+    CHECK(r2.find("deal")->cards.empty());
+    CHECK(r1.find("deal")->cards[0].rank == room.session().hand(1)[0].rank);
+    CHECK(room.session().player(1).coins == 777);
+
+    // Only the host seat may start a match.
+    Command badStart;
+    badStart.type = "start_match";
+    badStart.seat = 1;
+    badStart.number = 5;
+    room.submit(badStart);
+    room.pump();
+    REQUIRE(r1.find("error") != nullptr);
+
+    // Play seat 0's turn; seat 1 (remote human) must NOT be auto-played.
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    room.submit(draw);
+    room.pump();
+    Command discard;
+    discard.type = "discard";
+    discard.seat = 0;
+    discard.cardIndex = 0;
+    room.submit(discard);
+    room.pump();
+    REQUIRE(room.session().currentSeat() == 1);
+    for (int i = 0; i < 10; ++i) room.update(1.0f);
+    CHECK(room.session().currentSeat() == 1);
+    CHECK(room.session().hand(1).size() == 10);
+
+    // Seat 1 plays its own turn over the "wire".
+    Command draw1;
+    draw1.type = "draw";
+    draw1.seat = 1;
+    room.submit(draw1);
+    room.pump();
+    REQUIRE(room.session().hand(1).size() == 11);
+    const Event* drawn = nullptr;
+    for (const Event& e : r1.events)
+        if (e.type == "card_drawn") drawn = &e;
+    REQUIRE(drawn != nullptr);
+    CHECK(drawn->cards.size() == 1);  // the drawn card reaches its owner
+
+    // Disconnect: the seat flips to AI and the room drives it again.
+    room.setSeatHuman(1, false);
+    Command discard1;
+    discard1.type = "discard";
+    discard1.seat = 1;
+    discard1.cardIndex = 0;
+    room.submit(discard1);
+    room.pump();
+    REQUIRE(room.session().currentSeat() == 2);
+    for (int i = 0; i < 20 && room.session().currentSeat() == 2; ++i) room.update(1.0f);
+    CHECK(room.session().currentSeat() != 2);  // AI seat 2 played, turn moved on
 }
