@@ -1,5 +1,13 @@
 #include "simulator.hpp"
 
+#include <cassert>
+#include <memory>
+#include <set>
+
+#include "core/ai.hpp"
+#include "core/game_core.hpp"
+#include "core/rules.hpp"
+
 namespace dash {
 
 void Simulator::checkInvariants(const GameSession& s) const {

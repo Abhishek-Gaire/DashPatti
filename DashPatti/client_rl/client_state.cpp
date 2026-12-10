@@ -1,7 +1,5 @@
 #include "client_state.hpp"
 
-#include <algorithm>
-
 #include "core/rules.hpp"
 #include "net/json_lite.hpp"
 

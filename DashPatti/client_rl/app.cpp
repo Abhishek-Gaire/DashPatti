@@ -16,6 +16,7 @@
 #include "client_rl/px/px_style.hpp"
 #include "client_rl/sound.hpp"
 #include "client_rl/theme.hpp"
+#include "core/ai.hpp"
 #include "core/rules.hpp"
 #include "net/host_address.hpp"
 #include "net/qr_code.hpp"

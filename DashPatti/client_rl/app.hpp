@@ -1,13 +1,17 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <string>
-#include <utility>
+#ifdef PLATFORM_ANDROID
+#include <utility>  // std::pair for the Bluetooth device list
+#endif
 #include <vector>
 
 #include "anim.hpp"
 #include "client_state.hpp"
-#include "core/ai.hpp"
+#include "core/card.hpp"
 #include "net/discovery.hpp"
+#include "net/event.hpp"
 #include "net/game_room.hpp"
 #include "net_link.hpp"
 #include "net/loopback_transport.hpp"

@@ -1,14 +1,10 @@
 #pragma once
 // Headless AI-vs-AI driver.  Links core only - no raylib, no sockets.
-#include <cassert>
-#include <memory>
-#include <set>
-#include <string>
+#include <cstdint>
 #include <vector>
 
 #include "core/ai.hpp"
 #include "core/game_core.hpp"
-#include "core/rules.hpp"
 
 namespace dash {
 

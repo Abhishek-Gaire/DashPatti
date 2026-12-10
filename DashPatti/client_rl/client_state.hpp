@@ -5,7 +5,7 @@
 
 #include "core/card.hpp"
 #include "core/melds.hpp"
-#include "net/game_room.hpp"
+#include "net/event.hpp"  // Event (apply); GameRoom itself is not used here
 
 namespace dash {
 

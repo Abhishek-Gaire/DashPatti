@@ -1,6 +1,5 @@
 #include "melds.hpp"
 
-#include <algorithm>
 #include <cstdint>
 #include <map>
 

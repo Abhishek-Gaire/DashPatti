@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <utility>
 
+#include "wire.hpp"  // encodeFrame/decodeFrames
+
 namespace dash {
 
 TcpTransport::TcpTransport(int port, std::function<PeerId()> allocate)

@@ -12,7 +12,6 @@
 
 #include "socket_compat.hpp"
 #include "transport.hpp"
-#include "wire.hpp"
 
 namespace dash {
 

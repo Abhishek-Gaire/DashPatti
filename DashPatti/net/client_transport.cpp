@@ -4,6 +4,8 @@
 #include <chrono>
 #include <utility>
 
+#include "wire.hpp"  // encodeFrame/decodeFrames/kMaxFrameBytes/pingMessage
+
 namespace dash {
 
 ClientTransport::ClientTransport(std::string host, int port)

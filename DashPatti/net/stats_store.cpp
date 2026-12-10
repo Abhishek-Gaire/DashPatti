@@ -1,7 +1,6 @@
 #include "stats_store.hpp"
 
 #include <algorithm>
-#include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <sstream>

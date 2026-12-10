@@ -1,8 +1,6 @@
 #include "json_lite.hpp"
 
-#include <cmath>
 #include <cstdio>
-#include <sstream>
 
 namespace dash {
 namespace json {
