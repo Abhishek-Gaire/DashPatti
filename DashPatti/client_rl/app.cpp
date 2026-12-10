@@ -876,6 +876,11 @@ void App::drawHome() {
     const Color goldDark = px::goldDark();
     const Color cream = px::cream();
     const Color ink = px::ink();
+    const Color pure = px::ok();
+
+    const Vector2 mouse = uiMouse();
+    const bool mouseDown = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+    auto hovered = [&](Rectangle r) { return CheckCollisionPointRec(mouse, r); };
 
     // ---- drifting suit ghosts behind everything (.suit-bg, 26s alternate) --
     drawSuitGhost("\xe2\x99\xa0", -30.0f, 45.0f, 360.0f, 0.0f);  // spade, top left
@@ -887,178 +892,228 @@ void App::drawHome() {
     // ---- header: just the coin chip, which opens the profile screen ------
     {
         const float chipRight = 1280.0f - 24.0f;
-        float chipX = drawCoinChip(stats_.coins, chipRight, 8.0f, 35.0f, 17);
-        hits_.add("btn-profile",
-                  px::Rect{chipX, 8.0f, chipRight - chipX, 35.0f});
+        float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
+        hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
     }
 
-    // ---- hero block, enlarged ~1.3x and re-centred ------------------------
-    const float kickerTop = 96.0f;
-    const float h1Top = 126.0f;
-    const float taglineTop = 247.0f;
-    const float fanTop = 300.0f;
-    const float fanH = 120.0f;
-    const float fanBottom = fanTop + fanH;
-    const float playTop = 442.0f;
-    const float rowTop = 544.0f;
+    // ---- vertical rhythm -----------------------------------------------------
+    const float kickerTop = 64.0f;
+    const float titleTop = 84.0f;
+    const float subTop = 184.0f;
+    const float taglineTop = 226.0f;
+    const float fanBottom = 392.0f;  // bottom edge of the centre cards
+    const float playTop = 470.0f;
+    const float playW = 520.0f, playH = 78.0f;
+    const float rowTop = 566.0f;
+    const float rowH = 58.0f;
+    const float left = 640.0f - playW * 0.5f;
 
+    // ---- hero: quiet kicker, embossed gold title, Nepali line, tagline -------
+    drawCentered(i18n::t("home_kicker"), 640.0f, kickerTop, 15,
+                 Color{cream.r, cream.g, cream.b, 165});
     {
-        std::string kicker = i18n::t("home_kicker");
-        for (char& ch : kicker) {
-            if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-        }
-        drawTrackedCentered(kicker, 640.0f, kickerTop, 13, goldDark, 4.0f);
+        const std::string title = i18n::t("home_title");
+        const int size = 84;
+        const float track = 7.0f;
+        // soft cast shadow, a dark-gold bevel, then the face drawn twice for weight
+        drawTrackedCentered(title, 640.0f, titleTop + 7.0f, size, Color{0, 0, 0, 85}, track);
+        drawTrackedCentered(title, 640.0f, titleTop + 3.0f, size, goldDark, track);
+        drawTrackedCentered(title, 640.0f - 0.7f, titleTop, size, goldHi, track);
+        drawTrackedCentered(title, 640.0f + 0.7f, titleTop, size, goldHi, track);
     }
+    drawCentered(i18n::t("home_title_ne"), 640.0f, subTop, 28,
+                 Color{cream.r, cream.g, cream.b, 215});
+    // the highlighted phrase is green, matching the underline on the fan's pure run
+    std::string a = i18n::t("home_tagline_a");
+    std::string b = i18n::t("home_tagline_b");
+    std::string c = i18n::t("home_tagline_c");
+    const int ts = 18;
+    Color dim{cream.r, cream.g, cream.b, 190};
+    float total = i18n::widthRaw(a, ts) + i18n::widthRaw(b, ts) + i18n::widthRaw(c, ts);
+    float pen = 640.0f - total * 0.5f;
+    i18n::drawRaw(a, pen, taglineTop, ts, dim);
+    pen += i18n::widthRaw(a, ts);
+    i18n::drawRaw(b, pen, taglineTop, ts, pure);
+    pen += i18n::widthRaw(b, ts);
+    i18n::drawRaw(c, pen, taglineTop, ts, dim);
 
-    {
-        auto shadowedCentered = [&](const std::string& text, float top, int size, Color c,
-                                    float shadowDy, unsigned char shadowA) {
-            float w = i18n::widthRaw(text, size);
-            float x = 640.0f - w * 0.5f;
-            i18n::drawRaw(text, x, top + shadowDy, size,
-                          Color{0, 0, 0, shadowA});
-            i18n::drawRaw(text, x, top, size, c);
-        };
-        shadowedCentered(i18n::t("home_title"), h1Top, 72, goldHi, 4.0f, 90);
-        shadowedCentered(i18n::t("home_title_ne"), 200.0f, 40,
-                         Color{cream.r, cream.g, cream.b, 235}, 3.0f, 70);
-    }
-
-    {
-        std::string a = i18n::t("home_tagline_a");
-        std::string b = i18n::t("home_tagline_b");
-        std::string c = i18n::t("home_tagline_c");
-        Color dim{cream.r, cream.g, cream.b, 217};
-        float total = i18n::widthRaw(a, 19) + i18n::widthRaw(b, 19) + i18n::widthRaw(c, 19);
-        float pen = 640.0f - total * 0.5f;
-        i18n::drawRaw(a, pen, taglineTop, 19, dim);
-        pen += i18n::widthRaw(a, 19);
-        i18n::drawRaw(b, pen, taglineTop, 19, gold);
-        pen += i18n::widthRaw(b, 19);
-        i18n::drawRaw(c, pen, taglineTop, 19, dim);
-    }
-
-    // ---- card fan: A K Q J 10 9 8 7 6 6, the sixes are maal ----------------
+    // ---- card fan: a real winning hand, grouped by meld ---------------------
+    // 7-8-9-10 of spades (pure run) | three queens | 4-5 of hearts + maal 6.
     {
         struct FanCard {
             int rank;
             int suit;
+            int group;  // 0 pure run, 1 set, 2 run completed by maal
             bool maal;
         };
         static const FanCard kFan[10] = {
-            {1, S_Spade, false}, {13, S_Diamond, false}, {12, S_Heart, false},
-            {11, S_Club, false}, {10, S_Spade, false},  {9, S_Diamond, false},
-            {8, S_Heart, false}, {7, S_Spade, false},   {6, S_Heart, true},
-            {6, S_Spade, true},
+            {7, S_Spade, 0, false},  {8, S_Spade, 0, false},  {9, S_Spade, 0, false},
+            {10, S_Spade, 0, false}, {12, S_Heart, 1, false}, {12, S_Club, 1, false},
+            {12, S_Diamond, 1, false}, {4, S_Heart, 2, false}, {5, S_Heart, 2, false},
+            {6, S_Spade, 2, true},
         };
-        const float cw = 70.0f, ch = 98.0f;
-        const float spread = 52.0f;
-        const float a = (spread / 46.0f) * 1.4f;                    // compact arc
-        const float lift = (9.0f * 9.0f / 4.0f) * a + 13.0f;        // max dip + safety
-        for (int i = 0; i < 10; ++i) {
-            float t = static_cast<float>(i) - 4.5f;
-            float x = t * spread;
-            float y = t * t * a - lift;
-            float rot = t * 5.5f;
+        const float cw = 72.0f, ch = 100.0f;
+        const float spread = 50.0f, groupGap = 24.0f;
+        const float halfSpan = (9.0f * spread + 2.0f * groupGap) * 0.5f;
 
-            // deal-in: .7s fade from 0, staggered .08s (backwards fill)
-            float du = std::clamp((now - clockStart - static_cast<float>(i) * 0.08f) / 0.7f,
+        // soft grounding shadow on the felt under the whole hand
+        for (int k = 0; k < 4; ++k) {
+            float g = static_cast<float>(k) * 10.0f;
+            DrawEllipse(640, static_cast<int>(fanBottom + 16.0f), halfSpan + 10.0f + g,
+                        12.0f + g * 0.6f, Color{0, 0, 0, 14});
+        }
+
+        // the pure run is underlined by one continuous arc following the hand
+        {
+            float t0 = std::clamp((now - clockStart - 0.6f) / 0.5f, 0.0f, 1.0f);
+            unsigned char ua = static_cast<unsigned char>(smooth01(t0) * 235.0f);
+            float x0 = -halfSpan - 8.0f, x1 = 3.0f * spread - halfSpan + 26.0f;
+            Vector2 prev{};
+            for (int k = 0; k <= 24; ++k) {
+                float x = x0 + (x1 - x0) * static_cast<float>(k) / 24.0f;
+                float u = x / halfSpan;
+                Vector2 p{640.0f + x, fanBottom + u * u * 26.0f + 19.0f};
+                if (k > 0) DrawLineEx(prev, p, 3.5f, Color{pure.r, pure.g, pure.b, ua});
+                prev = p;
+            }
+        }
+
+        for (int i = 0; i < 10; ++i) {
+            const FanCard& fc = kFan[i];
+            float x = static_cast<float>(i) * spread + static_cast<float>(fc.group) * groupGap -
+                      halfSpan;
+            float u = x / halfSpan;  // -1 .. 1 across the hand
+            float y = u * u * 26.0f;
+            float rot = u * 20.0f;
+
+            // deal-in: .6s ease-out, staggered .07s; cards rise 14px into place
+            float du = std::clamp((now - clockStart - static_cast<float>(i) * 0.07f) / 0.6f,
                                   0.0f, 1.0f);
-            float alpha = 1.0f - (1.0f - du) * (1.0f - du) * (1.0f - du);
-            // bob: 5s ease-in-out alternate, margin-bottom 0 -> 5px, staggered .45s
+            float ease = 1.0f - (1.0f - du) * (1.0f - du) * (1.0f - du);
+            float rise = (1.0f - ease) * 14.0f;
+            // gentle breathing bob, 5s alternate, staggered
             float bob = 0.0f;
             float lt = now - static_cast<float>(i) * 0.45f;
             if (lt > 0.0f) {
-                float ph = std::fmod(lt, 10.0f);
-                float u = ph < 5.0f ? ph / 5.0f : 1.0f - (ph - 5.0f) / 5.0f;
-                bob = 6.5f * smooth01(u);
+                float b = lt < 5.0f ? lt / 5.0f : 1.0f - (lt - 5.0f) / 5.0f;
+                bob = 4.0f * smooth01(b);
             }
-            unsigned char fade = static_cast<unsigned char>(alpha * 255.0f);
+            unsigned char fade = static_cast<unsigned char>(ease * 255.0f);
 
             rlPushMatrix();
-            rlTranslatef(640.0f + x, fanBottom + y - bob, 0.0f);  // origin: 50% 100%
+            rlTranslatef(640.0f + x, fanBottom + y - bob + rise, 0.0f);  // origin: bottom centre
             rlRotatef(rot, 0.0f, 0.0f, 1.0f);
             Rectangle local{-cw * 0.5f, -ch, cw, ch};
-            // box-shadow 0 4px 10px rgba(0,0,0,.45)
-            px::rounded(Rectangle{local.x - 3, local.y + 3, cw + 6, ch + 6}, 9.0f,
-                        Color{0, 0, 0, static_cast<unsigned char>(70 * alpha)});
-            px::rounded(Rectangle{local.x, local.y + 5, cw, ch}, 6.5f,
-                        Color{0, 0, 0, static_cast<unsigned char>(110 * alpha)});
-            if (kFan[i].maal) {
-                px::rounded(Rectangle{local.x - 4, local.y - 4, cw + 8, ch + 8}, 10.0f,
+            px::rounded(Rectangle{local.x - 2, local.y + 4, cw + 4, ch + 4}, 9.0f,
+                        Color{0, 0, 0, static_cast<unsigned char>(60 * ease)});
+            px::rounded(Rectangle{local.x, local.y + 3, cw, ch}, 7.0f,
+                        Color{0, 0, 0, static_cast<unsigned char>(100 * ease)});
+            if (fc.maal) {
+                px::rounded(Rectangle{local.x - 3, local.y - 3, cw + 6, ch + 6}, 9.0f,
                             Color{gold.r, gold.g, gold.b, fade});
             }
-            Card card{kFan[i].rank, kFan[i].suit};
+            Card card{fc.rank, fc.suit};
             if (!card_art::draw(card, local, Color{255, 255, 255, fade})) {
                 px::card(Vector2{0.0f, -ch * 0.5f}, cw, ch, card, 0);
             }
-            if (kFan[i].maal) {
-                float tw = i18n::widthRaw("MAAL", 14);
-                float pillW = tw + 23.0f, pillH = 22.0f;
-                float pillX = -pillW * 0.5f, pillY = -ch - 14.0f;
+            if (fc.maal) {
+                float tw = i18n::widthRaw("MAAL", 12);
+                float pillW = tw + 16.0f, pillH = 19.0f;
+                float pillX = -pillW * 0.5f, pillY = -ch - 11.0f;
                 px::rounded(Rectangle{pillX, pillY, pillW, pillH}, pillH * 0.5f,
                             Color{gold.r, gold.g, gold.b, fade});
-                i18n::drawRaw("MAAL", pillX + (pillW - tw) * 0.5f, pillY + 2.5f, 14,
+                i18n::drawRaw("MAAL", pillX + (pillW - tw) * 0.5f, pillY + 2.5f, 12,
                               Color{ink.r, ink.g, ink.b, fade});
             }
             rlPopMatrix();
         }
     }
 
-    // ---- actions: PLAY primary, then Settings / Stats / How to Play -------
+    // ---- PLAY: the one loud thing on the screen ------------------------------
     {
-        Rectangle play{276.0f, playTop, 728.0f, 88.0f};
-        px::glow(play, 15.0f);
-        gradientRounded(play, 15.0f, goldHi, gold, goldDark);
-        px::roundedOutline(play, 15.0f, 1.0f, goldHi);
-        DrawRectangleRec(Rectangle{play.x + 15.0f, play.y + 1.0f, play.width - 30.0f, 1.0f},
-                         Color{255, 255, 255, 120});
-        drawTrackedCentered(i18n::t("home_play"), 640.0f, playTop + 14.0f, 25, ink, 1.14f);
-        drawCentered(i18n::t("home_play_sub"), 640.0f, playTop + 52.0f, 14,
-                     Color{cream.r, cream.g, cream.b, 166});
-        hits_.add("btn-start", px::Rect{play.x, play.y, play.width, play.height});
+        Rectangle play{left, playTop, playW, playH};
+        bool hot = hovered(play);
+        float press = hot && mouseDown ? 2.0f : 0.0f;
+        Rectangle face{play.x, play.y + press, play.width, play.height};
+        const float r = 16.0f;
+        // drop shadow instead of the banded glow rings
+        px::rounded(Rectangle{play.x + 4.0f, play.y + 8.0f, play.width - 8.0f, play.height},
+                    r, Color{0, 0, 0, static_cast<unsigned char>(hot ? 110 : 80)});
+        Color top = hot ? px::mix(goldHi, WHITE, 0.18f) : goldHi;
+        Color mid = hot ? px::mix(gold, goldHi, 0.35f) : gold;
+        gradientRounded(face, r, top, mid, goldDark);
+        px::roundedOutline(face, r, 1.0f, hot ? WHITE : goldHi);
+        DrawRectangleRec(Rectangle{face.x + r, face.y + 1.0f, face.width - 2.0f * r, 1.0f},
+                         Color{255, 255, 255, 140});
 
-        auto rowButton = [&](float x, const char* id, const char* icon, const char* labelKey,
-                             int kind) {
-            Rectangle r{x, rowTop, 226.0f, 96.0f};
-            px::rounded(r, 15.0f, Color{5, 20, 20, 179});
-            px::roundedOutline(r, 15.0f, 1.0f,
-                               Color{gold.r, gold.g, gold.b, 220});
-            float cx = x + 113.0f;
-            if (kind == 0) {  // gear: in the shipped DejaVu
-                drawCentered(icon, cx, rowTop + 14.0f, 22, cream);
-            } else if (kind == 1) {  // chart emoji: three drawn bars instead
-                float base = rowTop + 14.0f + 20.0f;
-                const float heights[3] = {10.0f, 17.0f, 13.0f};
-                const Color bars[3] = {gold, px::ok(), cream};
+        const std::string label = i18n::t("home_play");
+        drawTrackedCentered(label, 640.4f, face.y + 10.0f, 30, ink, 3.0f);
+        drawTrackedCentered(label, 639.6f, face.y + 10.0f, 30, ink, 3.0f);
+        drawCentered(i18n::t("home_play_sub"), 640.0f, face.y + 51.0f, 15,
+                     Color{ink.r, ink.g, ink.b, 175});
+        hits_.add("btn-start", px::Rect{play.x, play.y, play.width, play.height});
+    }
+
+    // ---- secondary row: one icon language, all gold, icon beside label ------
+    {
+        const float gap = 14.0f;
+        const float bw = (playW - 2.0f * gap) / 3.0f;
+
+        auto drawIcon = [&](int kind, float x, float cy, Color c) {
+            if (kind == 0) {  // gear glyph from DejaVu
+                i18n::drawRaw("\xe2\x9a\x99", x, cy - 12.0f, 22, c);
+            } else if (kind == 1) {  // three bars on a baseline
+                const float heights[3] = {9.0f, 16.0f, 12.0f};
+                float base = cy + 8.0f;
                 for (int b = 0; b < 3; ++b) {
-                    DrawRectangleRec(Rectangle{cx - 12.0f + static_cast<float>(b) * 9.0f,
-                                               base - heights[b], 5.0f, heights[b]},
-                                     bars[b]);
+                    DrawRectangleRec(Rectangle{x + 2.0f + static_cast<float>(b) * 7.0f,
+                                               base - heights[b], 4.5f, heights[b]},
+                                     c);
                 }
-                DrawRectangleRec(Rectangle{cx - 14.0f, base + 1.0f, 28.0f, 1.0f},
-                                 Color{cream.r, cream.g, cream.b, 140});
-            } else {  // red question mark (the mockup's ❓)
-                drawCentered(icon, cx, rowTop + 14.0f, 22, Color{232, 76, 60, 255});
+                DrawRectangleRec(Rectangle{x, base + 1.5f, 22.0f, 1.5f}, c);
+            } else {  // question mark in a ring
+                DrawRing(Vector2{x + 11.0f, cy}, 9.0f, 10.6f, 0.0f, 360.0f, 32, c);
+                drawCentered("?", x + 11.0f, cy - 8.0f, 14, c);
             }
-            drawCentered(i18n::t(labelKey), cx, rowTop + 52.0f, 18, cream);
+        };
+
+        auto rowButton = [&](int idx, const char* id, const char* labelKey) {
+            Rectangle r{left + static_cast<float>(idx) * (bw + gap), rowTop, bw, rowH};
+            bool hot = hovered(r);
+            float press = hot && mouseDown ? 1.5f : 0.0f;
+            Rectangle face{r.x, r.y + press, r.width, r.height};
+            px::rounded(face, 13.0f, hot ? Color{18, 58, 56, 215} : Color{5, 20, 20, 150});
+            px::roundedOutline(face, 13.0f, 1.0f,
+                               hot ? goldHi : Color{gold.r, gold.g, gold.b, 110});
+            Color fg = hot ? goldHi : cream;
+            Color ic = hot ? goldHi : gold;
+
+            const std::string label = i18n::t(labelKey);
+            const int ls = 17;
+            const float iconW = 22.0f, iconGap = 10.0f;
+            float total = iconW + iconGap + i18n::widthRaw(label, ls);
+            float x0 = r.x + (r.width - total) * 0.5f;
+            float cy = face.y + face.height * 0.5f;
+            drawIcon(idx, x0, cy, ic);
+            i18n::drawRaw(label, x0 + iconW + iconGap, cy - ls * 0.58f, ls, fg);
             hits_.add(id, px::Rect{r.x, r.y, r.width, r.height});
         };
-        rowButton(276.0f, "btn-settings", "\xe2\x9a\x99", "home_settings", 0);
-        rowButton(527.0f, "btn-stats", "", "home_stats", 1);
-        rowButton(778.0f, "btn-howto", "?", "home_howto", 2);
+        rowButton(0, "btn-settings", "home_settings");
+        rowButton(1, "btn-stats", "home_stats");
+        rowButton(2, "btn-howto", "home_howto");
     }
 
     // ---- footer -------------------------------------------------------------
     {
-        Color dim{cream.r, cream.g, cream.b, 153};
+        Color dim{cream.r, cream.g, cream.b, 130};
         std::string head = "v0.1.0 \xc2\xb7 \xc2\xa9 2026 \xc2\xb7 ";
         std::string tail = i18n::t("home_footer");
-        float total = i18n::widthRaw(head, 14) + i18n::widthRaw(tail, 14);
+        const int fs = 15;
+        float total = i18n::widthRaw(head, fs) + i18n::widthRaw(tail, fs);
         float pen = 640.0f - total * 0.5f;
-        i18n::drawRaw(head, pen, 688.0f, 14, dim);
-        pen += i18n::widthRaw(head, 14);
-        i18n::drawRaw(tail, pen, 688.0f, 14, dim);
+        i18n::drawRaw(head, pen, 678.0f, fs, dim);
+        pen += i18n::widthRaw(head, fs);
+        i18n::drawRaw(tail, pen, 676.0f, fs, dim);  // atlas Devanagari sits ~2px low
     }
 }
 
@@ -1377,8 +1432,9 @@ void App::drawStats() {
     auto atY = [&](float contentY) { return view.y + contentY - statsScroll_; };
     // tiles
     for (int i = 0; i < 8; ++i) {
-        float tx = view.x + 2.0f + static_cast<float>(i % 4) * (tileW + tileGap);
-        float ty = atY(4.0f + static_cast<float>(i / 4) * (tileH + tileGap));
+        const int col = i % 4, row = i / 4;  // 4 tiles per row
+        float tx = view.x + 2.0f + static_cast<float>(col) * (tileW + tileGap);
+        float ty = atY(4.0f + static_cast<float>(row) * (tileH + tileGap));
         Rectangle tile{tx, ty, tileW, tileH};
         px::rounded(tile, 14.0f, Color{5, 20, 20, 140});
         px::roundedOutline(tile, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
@@ -1524,8 +1580,9 @@ void App::drawProfile() {
     };
     const float tileW = 188.0f, tileH = 80.0f, tileGap = 16.0f;
     for (int i = 0; i < 8; ++i) {
-        float tx = 240.0f + static_cast<float>(i % 4) * (tileW + tileGap);
-        float ty = 392.0f + static_cast<float>(i / 4) * (tileH + tileGap);
+        const int col = i % 4, row = i / 4;  // 4 tiles per row
+        float tx = 240.0f + static_cast<float>(col) * (tileW + tileGap);
+        float ty = 392.0f + static_cast<float>(row) * (tileH + tileGap);
         Rectangle tile{tx, ty, tileW, tileH};
         px::rounded(tile, 14.0f, Color{5, 20, 20, 140});
         px::roundedOutline(tile, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
