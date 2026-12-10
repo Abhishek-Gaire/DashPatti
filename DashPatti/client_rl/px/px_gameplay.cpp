@@ -8,6 +8,7 @@
 
 #include "client_rl/card_art.hpp"
 #include "client_rl/i18n.hpp"
+#include "client_rl/layout.hpp"
 #include "client_rl/px/px_style.hpp"
 #include "client_rl/theme.hpp"
 #include "rlgl.h"
@@ -275,7 +276,11 @@ void prompt(const GameplayView& v) {
 
 // ----------------------------------------------------------- actions ---
 void declareButton(const GameplayView& v, HitMap& hits) {
-    Rectangle r{1074.0f, 26.0f, 170.0f, 48.0f};
+    // Ride the widened canvas right, but stay clear of the right inset.
+    const Rectangle canvas = layout::canvasRect();
+    const float rightEdge = canvas.x + canvas.width - layout::safeInsets().right;
+    const float x = std::min(1074.0f + layout::tableSideShift(), rightEdge - 170.0f - 16.0f);
+    Rectangle r{x, 26.0f, 170.0f, 48.0f};
     Color fill = v.canDeclare ? gold() : Color{gold().r, gold().g, gold().b, 110};
     rounded(r, 12.0f, fill);
     roundedOutline(r, 12.0f, 2.0f, v.canDeclare ? Color{246, 220, 160, 255} : Color{gold().r, gold().g, gold().b, 120});
@@ -286,7 +291,9 @@ void declareButton(const GameplayView& v, HitMap& hits) {
 }
 
 void leaveButton(HitMap& hits) {
-    Vector2 c{1225.0f, 115.0f};
+    const Rectangle canvas = layout::canvasRect();
+    const float cx = canvas.x + canvas.width - layout::safeInsets().right - 55.0f;
+    Vector2 c{cx, 115.0f};
     DrawCircleV(c, 19.0f, Color{5, 20, 20, 150});
     DrawCircleLines(static_cast<int>(c.x), static_cast<int>(c.y), 19.0f, Color{gold().r, gold().g, gold().b, 120});
     std::string glyph = "\xc3\x97";  // multiplication sign
@@ -335,11 +342,17 @@ void gameplay(const GameplayView& view, HitMap& hits) {
     drawTableBackground();
 
     // ---- top bar -------------------------------------------------------
-    chip(36.0f, 26.0f, 150.0f, "game_round",
+    // Aspect-aware canvas (layout.hpp): side seats ride the extra width,
+    // interactive corners honour the safe insets.
+    const float shift = layout::tableSideShift();
+    const Rectangle canvas = layout::canvasRect();
+    const layout::SafeInsets insets = layout::safeInsets();
+    const float chipX = 36.0f + insets.left;
+    chip(chipX, 26.0f, 150.0f, "game_round",
          std::to_string(view.roundNo) + " / " + std::to_string(view.roundsTotal));
-    chip(194.0f, 26.0f, 150.0f, "stats_wins", std::to_string(view.wins));
-    chip(36.0f, 66.0f, 150.0f, "stake", std::to_string(view.stake));
-    chip(194.0f, 66.0f, 150.0f, "game_coins", std::to_string(view.coins));
+    chip(chipX + 158.0f, 26.0f, 150.0f, "stats_wins", std::to_string(view.wins));
+    chip(chipX, 66.0f, 150.0f, "stake", std::to_string(view.stake));
+    chip(chipX + 158.0f, 66.0f, 150.0f, "game_coins", std::to_string(view.coins));
 
     // ---- seats ---------------------------------------------------------
     // north
@@ -349,17 +362,23 @@ void gameplay(const GameplayView& view, HitMap& hits) {
     }
     // west
     if (view.seatCount > 1) {
-        plate(view.seats[1], 34.0f, 190.0f);
-        opponentFan(Vector2{46.0f, 412.0f}, view.seats[1].cards, 1);
+        const float westX = std::max(34.0f - shift, canvas.x + insets.left + 8.0f);
+        plate(view.seats[1], westX, 190.0f);
+        const float fanX = std::max(46.0f - shift, canvas.x + insets.left + 30.0f);
+        opponentFan(Vector2{fanX, 412.0f}, view.seats[1].cards, 1);
     }
     // east
     if (view.seatCount > 3) {
         float w = plateWidth(view.seats[3]);
-        plate(view.seats[3], 1280.0f - 34.0f - w, 190.0f);
-        opponentFan(Vector2{1234.0f, 412.0f}, view.seats[3].cards, 2);
+        const float eastX = std::min(1280.0f - 34.0f - w + shift,
+                                     canvas.x + canvas.width - insets.right - 8.0f - w);
+        plate(view.seats[3], eastX, 190.0f);
+        const float fanX = std::min(1234.0f + shift,
+                                    canvas.x + canvas.width - insets.right - 30.0f);
+        opponentFan(Vector2{fanX, 412.0f}, view.seats[3].cards, 2);
     }
     // you
-    plate(view.seats[0], 36.0f, 720.0f - 30.0f - 46.0f);
+    plate(view.seats[0], 36.0f + insets.left, 720.0f - 30.0f - 46.0f);
 
     // ---- prompt --------------------------------------------------------
     prompt(view);

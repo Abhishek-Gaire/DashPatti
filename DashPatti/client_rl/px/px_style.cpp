@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "client_rl/i18n.hpp"
+#include "client_rl/layout.hpp"
 
 namespace dash::px {
 namespace {
@@ -86,16 +87,23 @@ void glow(Rectangle r, float radiusPx) {
 }
 
 void drawTableBackground() {
-    DrawTexture(backgroundTexture(), 0, 0, WHITE);
+    // Stretch the baked felt gradient over the full (possibly widened)
+    // canvas, and move the wood/gold frame inset to the canvas edges.
+    const Rectangle canvas = layout::canvasRect();
+    const Texture2D tex = backgroundTexture();
+    DrawTexturePro(tex, Rectangle{0, 0, static_cast<float>(tex.width),
+                                  static_cast<float>(tex.height)},
+                   canvas, Vector2{0, 0}, 0.0f, WHITE);
+    const float x0 = canvas.x, x1 = canvas.x + canvas.width;
     // box-shadow: inset 0 0 0 10px wood, inset 0 0 0 12px gold2
-    DrawRectangle(0, 0, 1280, 10, wood());
-    DrawRectangle(0, 710, 1280, 10, wood());
-    DrawRectangle(0, 10, 10, 700, wood());
-    DrawRectangle(1270, 10, 10, 700, wood());
-    DrawRectangle(10, 10, 1260, 2, goldDark());
-    DrawRectangle(10, 708, 1260, 2, goldDark());
-    DrawRectangle(10, 12, 2, 696, goldDark());
-    DrawRectangle(1268, 12, 2, 696, goldDark());
+    DrawRectangleRec(Rectangle{x0, 0, canvas.width, 10}, wood());
+    DrawRectangleRec(Rectangle{x0, 710, canvas.width, 10}, wood());
+    DrawRectangleRec(Rectangle{x0, 10, 10, 700}, wood());
+    DrawRectangleRec(Rectangle{x1 - 10, 10, 10, 700}, wood());
+    DrawRectangleRec(Rectangle{x0 + 10, 10, canvas.width - 20, 2}, goldDark());
+    DrawRectangleRec(Rectangle{x0 + 10, 708, canvas.width - 20, 2}, goldDark());
+    DrawRectangleRec(Rectangle{x0 + 10, 12, 2, 696}, goldDark());
+    DrawRectangleRec(Rectangle{x1 - 12, 12, 2, 696}, goldDark());
 }
 
 void styleShutdown() {
