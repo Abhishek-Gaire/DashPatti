@@ -1390,16 +1390,23 @@ void App::drawSettings() {
 
 // ------------------------------------------------------------------ stats --
 
+// Stats on the 1280x720 canvas, matching Settings: centred title, no chip or
+// footer. Lifetime numbers sit in two panels (results | coins) split by
+// hairlines instead of eight boxes; the history table uses sentence-case
+// headers, a result dot and right-aligned coins; quiet reset link-button.
 void App::drawStats() {
     drawSuitGhost("\xe2\x99\xa3", 1280.0f + 26.0f - i18n::widthRaw("\xe2\x99\xa3", 300),
                   72.0f, 300.0f, 9.0f);
-    drawScreenHeader("stats_title", true);
+    drawScreenHeader("stats_title", false, true);  // centred title, no coin chip
 
-    Color goldHi = px::goldHi();
-    Color gold = px::gold();
-    Color cream = px::cream();
-    drawCentered(i18n::t("st_note"), 640.0f, 78.0f, 16,
-                 Color{cream.r, cream.g, cream.b, 140});
+    const Color goldHi = px::goldHi();
+    const Color gold = px::gold();
+    const Color cream = px::cream();
+    const Color good = px::ok();
+    const Color bad{224, 138, 122, 255};
+    const Color dimCream{cream.r, cream.g, cream.b, 150};
+    const bool modal = resetStatsModal_;
+    drawCentered(i18n::t("st_note"), 640.0f, 78.0f, 15, Color{cream.r, cream.g, cream.b, 130});
 
     // ---- lifetime values (matchWins/bestWins are persisted counters) -------
     int matchWins = stats_.matchWins;
@@ -1419,10 +1426,13 @@ void App::drawStats() {
         {"st_matches", coinText(stats_.matches), 0},
         {"st_match_wins", coinText(matchWins), 0},
         {"st_rounds_won", coinText(stats_.wins), 0},
-        {"st_rate", numberText(rate) + "%", 0},
-        {"st_coins_won", signedCoins(stats_.coinsWon), 1},
-        {"st_coins_lost", signedCoins(-stats_.coinsLost), 2},
-        {"st_net", signedCoins(net), net >= 0 ? 1 : 2},
+        {"st_rate", stats_.matches > 0 ? numberText(rate) + "%" : std::string("\xe2\x80\x93"), 0},
+        // zero stays neutral so an empty wallet doesn't read as a loss
+        {"st_coins_won", stats_.coinsWon > 0 ? signedCoins(stats_.coinsWon) : "0",
+         stats_.coinsWon > 0 ? 1 : 0},
+        {"st_coins_lost", stats_.coinsLost > 0 ? signedCoins(-stats_.coinsLost) : "0",
+         stats_.coinsLost > 0 ? 2 : 0},
+        {"st_net", net != 0 ? signedCoins(net) : "0", net > 0 ? 1 : net < 0 ? 2 : 0},
         {"st_best", bestText, 0},
     };
 
@@ -1462,113 +1472,153 @@ void App::drawStats() {
         rows.push_back(rd);
     }
 
-    // ---- layout (scroll view 276,93 728x572) --------------------------------
-    const Rectangle view{240.0f, 76.0f, 800.0f, 604.0f};
-    const float tileW = 188.0f, tileH = 80.0f, tileGap = 16.0f;
-    const float gridH = tileH * 2.0f + tileGap;
+    // ---- layout --------------------------------------------------------------
+    const Rectangle view{240.0f, 108.0f, 800.0f, 592.0f};
+    const float boxX = view.x + 4.0f, boxW = view.width - 8.0f;  // inside the scissor
+    const float statH = 90.0f, statGap = 12.0f;
+    const float gridH = statH * 2.0f + statGap;
+    const float headY = gridH + 24.0f;      // "Recent matches"
+    const float tableTop = headY + 32.0f;
+    const float headerRowH = 40.0f, rowH = 46.0f;
+    const float cellPad = 20.0f;
     const char* headerKeys[6] = {"st_h_match", "st_h_table", "st_h_tally",
                                  "st_h_myrounds", "st_h_result", "st_h_coins"};
+    const float dotW = 14.0f;  // result column: dot + gap before the word
     float colW[6] = {0, 0, 0, 0, 0, 0};
     for (int c = 0; c < 6; ++c) {
-        float w = trackedWidth(upperAscii(i18n::t(headerKeys[c])), 16, 1.04f);
+        float w = i18n::widthRaw(i18n::t(headerKeys[c]), 14);
         for (const RowData& rd : rows) {
             float cw = c == 2 ? trackedWidth(rd.cells[c], 17, 1.4f)
                               : i18n::widthRaw(rd.cells[c], 17);
+            if (c == 4) cw += dotW;
             w = std::max(w, cw);
         }
-        colW[c] = w + 30.0f;
+        colW[c] = w + 26.0f;
     }
     {
         float total = 0.0f;
         for (float w : colW) total += w;
-        float extra = std::max(0.0f, 796.0f - total);
+        float extra = std::max(0.0f, boxW - 2.0f * cellPad + 26.0f - total);
         for (float& w : colW) w += extra / 6.0f;
     }
-    const float headerRowH = 44.0f, rowH = 46.0f;
-    float tableH = headerRowH + rowH * static_cast<float>(std::max<size_t>(rows.size(), 1));
-    float contentH = 4.0f + gridH + 8.0f + 32.0f + tableH + 8.0f + 52.0f + 2.0f + 8.0f;
+    const float emptyH = 176.0f;
+    float tableH = rows.empty() ? emptyH : headerRowH + rowH * static_cast<float>(rows.size());
+    float resetY = tableTop + tableH + 24.0f;
+    float contentH = resetY + 40.0f + 6.0f;
     statsMax_ = std::max(0.0f, contentH - view.height);
     statsScroll_ = std::clamp(statsScroll_, 0.0f, statsMax_);
     dragScrollbar(view, statsScroll_, contentH);
 
+    auto panel = [&](Rectangle r) {
+        px::rounded(Rectangle{r.x + 2.0f, r.y + 5.0f, r.width - 4.0f, r.height}, 16.0f,
+                    Color{0, 0, 0, 55});
+        px::rounded(r, 16.0f, Color{5, 22, 22, 165});
+        px::roundedOutline(r, 16.0f, 1.0f, Color{gold.r, gold.g, gold.b, 70});
+    };
+    auto toneColor = [&](int tone) { return tone == 1 ? good : tone == 2 ? bad : goldHi; };
+
     beginScissorDesign(view);
     auto atY = [&](float contentY) { return view.y + contentY - statsScroll_; };
-    // tiles
-    for (int i = 0; i < 8; ++i) {
-        const int col = i % 4, row = i / 4;  // 4 tiles per row
-        float tx = view.x + 2.0f + static_cast<float>(col) * (tileW + tileGap);
-        float ty = atY(4.0f + static_cast<float>(row) * (tileH + tileGap));
-        Rectangle tile{tx, ty, tileW, tileH};
-        px::rounded(tile, 14.0f, Color{5, 20, 20, 140});
-        px::roundedOutline(tile, 14.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
-        Color vc = tiles[i].tone == 1 ? px::ok()
-                                      : tiles[i].tone == 2 ? Color{224, 138, 122, 255}
-                                                           : goldHi;
-        drawCentered(tiles[i].value, tx + tileW * 0.5f, ty + 12.0f, 27, vc);
-        drawCentered(i18n::t(tiles[i].label), tx + tileW * 0.5f, ty + 50.0f, 15,
-                     Color{cream.r, cream.g, cream.b, 166});
-    }
-    // recent matches
-    float h2Y = atY(4.0f + gridH + 8.0f);
-    i18n::drawRaw(i18n::t("st_recent"), view.x + 2.0f, h2Y, 24, gold);
-    float tableY = h2Y + 32.0f;
-    Rectangle tableBox{view.x + 2.0f, tableY, 796.0f, tableH};
-    px::rounded(tableBox, 16.0f, Color{5, 20, 20, 140});
-    px::roundedOutline(tableBox, 16.0f, 1.0f, Color{gold.r, gold.g, gold.b, 89});
-    {
-        float cx = tableBox.x;
-        for (int c = 0; c < 6; ++c) {
-            drawTrackedLeft(upperAscii(i18n::t(headerKeys[c])), cx + 14.0f,
-                            tableY + 10.0f, 16, px::goldDark(), 1.04f);
-            cx += colW[c];
+
+    // ---- two stat panels: results row, coins row -----------------------------
+    for (int p = 0; p < 2; ++p) {
+        float py = atY(static_cast<float>(p) * (statH + statGap));
+        panel(Rectangle{boxX, py, boxW, statH});
+        float cellW = boxW / 4.0f;
+        for (int k = 0; k < 4; ++k) {
+            const Tile& t = tiles[p * 4 + k];
+            float cx = boxX + cellW * (static_cast<float>(k) + 0.5f);
+            if (k > 0) {
+                DrawRectangleRec(Rectangle{boxX + cellW * static_cast<float>(k), py + 20.0f,
+                                           1.0f, statH - 40.0f},
+                                 Color{gold.r, gold.g, gold.b, 45});
+            }
+            drawCentered(t.value, cx, py + 15.0f, 30, toneColor(t.tone));
+            drawCentered(i18n::t(t.label), cx, py + 56.0f, 14, dimCream);
         }
-        DrawRectangleRec(Rectangle{tableBox.x + 1, tableY + headerRowH,
-                                   tableBox.width - 2, 1.0f},
-                         Color{gold.r, gold.g, gold.b, 76});
-        size_t rowCount = std::max<size_t>(rows.size(), 1);
+    }
+
+    // ---- recent matches --------------------------------------------------------
+    i18n::drawRaw(i18n::t("st_recent"), boxX + 4.0f, atY(headY), 20, gold);
+    float tableY = atY(tableTop);
+    Rectangle tableBox{boxX, tableY, boxW, tableH};
+    panel(tableBox);
+    if (rows.empty()) {
+        // empty state: say what will appear here, and offer the way to get it
+        drawCentered(i18n::t("st_empty_title"), 640.0f, tableY + 30.0f, 20, cream);
+        drawCentered(i18n::t("st_empty_body"), 640.0f, tableY + 62.0f, 15, dimCream);
+        const std::string label = i18n::t("home_start");
+        float bw = i18n::widthRaw(label, 17) + 56.0f, bh = 44.0f;
+        Rectangle b{640.0f - bw * 0.5f, tableY + 104.0f, bw, bh};
+        Vector2 m = uiMouse();
+        bool hot = !modal && CheckCollisionPointRec(m, b) && CheckCollisionPointRec(m, view);
+        px::rounded(Rectangle{b.x + 2.0f, b.y + 5.0f, b.width - 4.0f, b.height}, bh * 0.5f,
+                    Color{0, 0, 0, 70});
+        gradientRounded(b, bh * 0.5f, hot ? px::mix(goldHi, WHITE, 0.18f) : goldHi,
+                        hot ? px::mix(gold, goldHi, 0.35f) : gold, px::goldDark());
+        px::roundedOutline(b, bh * 0.5f, 1.0f, hot ? WHITE : goldHi);
+        drawCentered(label, 640.0f, b.y + 12.0f + (hasNonAscii(label) ? 1.0f : 0.0f), 17,
+                     px::ink());
+        hits_.add("btn-start", px::Rect{b.x, b.y, b.width, b.height});
+    } else {
+        auto colX = [&](int c) {
+            float x = boxX + cellPad;
+            for (int k = 0; k < c; ++k) x += colW[k];
+            return x;
+        };
+        const float coinsRight = boxX + boxW - cellPad;
+        for (int c = 0; c < 6; ++c) {
+            const std::string h = i18n::t(headerKeys[c]);
+            float hx = c == 5 ? coinsRight - i18n::widthRaw(h, 14) : colX(c);
+            i18n::drawRaw(h, hx, tableY + 12.0f, 14, dimCream);
+        }
+        DrawRectangleRec(Rectangle{boxX + cellPad, tableY + headerRowH,
+                                   boxW - 2.0f * cellPad, 1.0f},
+                         Color{gold.r, gold.g, gold.b, 70});
+        size_t rowCount = rows.size();
         for (size_t i = 0; i < rowCount; ++i) {
             float ry = tableY + headerRowH + static_cast<float>(i) * rowH;
             if (i + 1 < rowCount) {
-                DrawRectangleRec(Rectangle{tableBox.x + 1, ry + rowH,
-                                           tableBox.width - 2, 1.0f},
-                                 Color{gold.r, gold.g, gold.b, 31});
+                DrawRectangleRec(Rectangle{boxX + cellPad, ry + rowH,
+                                           boxW - 2.0f * cellPad, 1.0f},
+                                 Color{gold.r, gold.g, gold.b, 28});
             }
-            float cx2 = tableBox.x;
-            if (rows.empty()) {
-                i18n::drawRaw("-", cx2 + 14.0f, ry + 12.0f, 17,
-                              Color{cream.r, cream.g, cream.b, 179});
-                continue;
-            }
+            float ty = ry + 13.0f;
             const RowData& rd = rows[i];
-            Color resColor = rd.kind == 1 ? px::ok()
-                                          : rd.kind == 2 ? Color{224, 138, 122, 255}
-                                                         : Color{cream.r, cream.g, cream.b, 179};
-            for (int c = 0; c < 6; ++c) {
-                Color tc = (c == 4 || c == 5) ? resColor : cream;
-                if (c == 2) {
-                    drawTrackedLeft(rd.cells[c], cx2 + 14.0f, ry + 12.0f, 17, tc, 1.4f);
-                } else {
-                    i18n::drawRaw(rd.cells[c], cx2 + 14.0f, ry + 12.0f, 17, tc);
-                }
-                cx2 += colW[c];
-            }
+            Color resColor = rd.kind == 1 ? good
+                           : rd.kind == 2 ? bad
+                                          : Color{cream.r, cream.g, cream.b, 170};
+            i18n::drawRaw(rd.cells[0], colX(0), ty, 17, Color{cream.r, cream.g, cream.b, 170});
+            i18n::drawRaw(rd.cells[1], colX(1), ty, 17, cream);
+            drawTrackedLeft(rd.cells[2], colX(2), ty, 17, cream, 1.4f);
+            i18n::drawRaw(rd.cells[3], colX(3), ty, 17, cream);
+            DrawCircleV(Vector2{colX(4) + 4.0f, ry + rowH * 0.5f}, 4.0f, resColor);
+            // atlas Devanagari height varies by word (matras); 1px splits the difference
+            float resNudge = hasNonAscii(rd.cells[4]) ? 1.0f : 0.0f;
+            i18n::drawRaw(rd.cells[4], colX(4) + dotW, ty + resNudge, 17, resColor);
+            float cw = i18n::widthRaw(rd.cells[5], 17);
+            i18n::drawRaw(rd.cells[5], coinsRight - cw, ty, 17, resColor);
         }
     }
-    // reset stats & wallet (warn)
+
+    // ---- reset stats & wallet: quiet warn link-button --------------------------
     {
-        float ry = atY(4.0f + gridH + 8.0f + 32.0f + tableH + 8.0f + 2.0f);
-        float w = i18n::widthRaw(i18n::t("st_reset"), 17) + 48.0f;
-        Rectangle r{640.0f - w * 0.5f, ry, w, 52.0f};
-        px::rounded(r, 14.0f, Color{60, 18, 14, 115});
-        px::roundedOutline(r, 14.0f, 1.0f, Color{201, 106, 90, 255});
-        drawResetLabel(i18n::t("st_reset"), 640.0f, ry + 16.0f, 17,
-                       Color{241, 185, 171, 255});
+        const std::string label = i18n::t("st_reset");
+        float w = i18n::widthRaw(label, 16) + 44.0f, h = 40.0f;
+        Rectangle r{640.0f - w * 0.5f, atY(resetY), w, h};
+        Vector2 m = uiMouse();
+        bool hot = !modal && CheckCollisionPointRec(m, r) && CheckCollisionPointRec(m, view);
+        Color warn = bad;
+        if (hot) px::rounded(r, h * 0.5f, Color{122, 31, 46, 90});
+        px::roundedOutline(r, h * 0.5f, 1.0f,
+                           Color{warn.r, warn.g, warn.b, static_cast<unsigned char>(hot ? 230 : 90)});
+        drawResetLabel(label, 640.0f, r.y + 11.0f, 16,
+                       hot ? Color{241, 185, 171, 255} : warn);
         hits_.add("btn-stats-reset", px::Rect{r.x, r.y, r.width, r.height});
     }
     EndScissorMode();
     drawScrollbar(view, statsScroll_, contentH);
 
-    drawScreenFooter();
     if (resetStatsModal_) {
         drawConfirmModal("st_cr_title", "st_cr_body", "btn-streset-ok",
                          "btn-streset-cancel");
@@ -1632,9 +1682,10 @@ void App::drawProfile() {
         int tone;  // 0 gold-hi, 1 positive, 2 negative
     };
     Tile tiles[8] = {
-        {"st_coins_won", signedCoins(stats_.coinsWon), 1},
-        {"st_coins_lost", signedCoins(-stats_.coinsLost), 2},
-        {"st_net", signedCoins(net), net >= 0 ? 1 : 2},
+        // zero stays neutral so an empty wallet doesn't read as a loss
+        {"st_coins_won", signedCoins(stats_.coinsWon), stats_.coinsWon > 0 ? 1 : 0},
+        {"st_coins_lost", signedCoins(-stats_.coinsLost), stats_.coinsLost > 0 ? 2 : 0},
+        {"st_net", signedCoins(net), net > 0 ? 1 : net < 0 ? 2 : 0},
         {"st_matches", coinText(stats_.matches), 0},
         {"st_match_wins", coinText(stats_.matchWins), 0},
         {"st_rounds_won", coinText(stats_.wins), 0},
