@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -77,6 +78,15 @@ private:
     void nextRound();
     void declareWithPlan(int index);
     void saveSettings();
+    // One reusable single-line text field (Join address, player name):
+    // focus ring, blinking caret, paste/clear buttons.  -field/-paste/-clear
+    // hit ids are "<idPrefix>-field" etc.
+    void drawTextField(const std::string& idPrefix, px::Rect r,
+                       const std::string& placeholder, std::string& text, bool& focus);
+    // Feeds the queued keyboard/IME characters into the focused field.
+    // Returns true when Enter was pressed.
+    bool handleTextFieldKeys(std::string& text, std::size_t maxLen);
+    void commitName();  // sanitize + persist the edited player name
 
     GameRoom room_;
     LoopbackTransport transport_{room_};
@@ -118,6 +128,10 @@ private:
     int pendingHostPort_ = 0;                   // --host-port CLI
     std::string pendingJoin_;                   // --join CLI
     bool mpOpen_ = false;                       // Home multiplayer overlay
+    // Player name (Settings) and the names learned for each seat.
+    std::string nameText_;
+    bool nameFocus_ = false;
+    std::vector<std::string> seatNames_;
     // Join screen / remote lobby state.
     std::string joinText_;
     bool joinFocus_ = false;

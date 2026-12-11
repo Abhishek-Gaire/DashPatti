@@ -505,3 +505,15 @@ TEST_CASE("room: a human action inside the timeout keeps the turn") {
     for (int i = 0; i < 5; ++i) room.update(0.05f);  // 0.25 s more
     CHECK(r0.find("card_discarded") == nullptr);
 }
+
+TEST_CASE("room: player names are sanitized") {
+    CHECK(sanitizePlayerName("") == "");
+    CHECK(sanitizePlayerName("   ") == "");
+    CHECK(sanitizePlayerName("Ramesh") == "Ramesh");
+    CHECK(sanitizePlayerName("  Ramesh   Thapa  ") == "Ramesh Thapa");
+    CHECK(sanitizePlayerName("Ram@#esh!") == "Ramesh");
+    CHECK(sanitizePlayerName("a__b") == "ab");
+    CHECK(sanitizePlayerName("नमस्ते") == "");  // non-ASCII cannot shape-render
+    CHECK(sanitizePlayerName(std::string(40, 'x')) == std::string(16, 'x'));
+    CHECK(sanitizePlayerName(std::string(15, 'x') + " yz") == std::string(15, 'x'));
+}

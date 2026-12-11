@@ -160,29 +160,38 @@ bool parseCommandMessage(const std::string& payload, Command& out) {
     return true;
 }
 
-std::string welcomeMessage(int seat, int seatCount, int stake, int hostSeat) {
+std::string welcomeMessage(int seat, int seatCount, int stake, int hostSeat,
+                           const std::vector<std::string>& names) {
     json::Object o;
     o["type"] = json::Value::makeString("welcome");
     o["seat"] = json::Value::makeNumber(seat);
     o["seatCount"] = json::Value::makeNumber(seatCount);
     o["stake"] = json::Value::makeNumber(stake);
     o["hostSeat"] = json::Value::makeNumber(hostSeat);
+    json::Array nameList;
+    for (const std::string& n : names) nameList.push_back(json::Value::makeString(n));
+    o["names"] = json::Value::makeArray(nameList);
     return json::dump(json::Value::makeObject(o));
 }
 
-std::string seatsMessage(const std::vector<int>& occupied, int seatCount, bool started) {
+std::string seatsMessage(const std::vector<int>& occupied, int seatCount, bool started,
+                         const std::vector<std::string>& names) {
     json::Object o;
     o["type"] = json::Value::makeString("seats");
     o["occupied"] = json::Value::makeArray(intListValue(occupied));
     o["seatCount"] = json::Value::makeNumber(seatCount);
     o["started"] = json::Value::makeNumber(started ? 1 : 0);
+    json::Array nameList;
+    for (const std::string& n : names) nameList.push_back(json::Value::makeString(n));
+    o["names"] = json::Value::makeArray(nameList);
     return json::dump(json::Value::makeObject(o));
 }
 
-std::string helloMessage(int coins) {
+std::string helloMessage(int coins, const std::string& name) {
     json::Object o;
     o["type"] = json::Value::makeString("hello");
     o["coins"] = json::Value::makeNumber(coins);
+    o["name"] = json::Value::makeString(name);
     return json::dump(json::Value::makeObject(o));
 }
 

@@ -16,6 +16,7 @@ namespace {
 struct Joiner {
     TcpJoinLink link{"127.0.0.1", 0};
     int welcomeSeat = -2;
+    std::vector<std::string> names;  // last names[] broadcast by the host
     std::vector<Event> events;
 
     explicit Joiner(int port) : link("127.0.0.1", port) {}
@@ -23,11 +24,16 @@ struct Joiner {
     void pump() {
         for (auto& te : link.drain()) {
             if (te.kind == TransportEventKind::Connected) {
-                link.sendText(helloMessage(1500));
+                link.sendText(helloMessage(1500, "Ramesh"));
             } else if (te.kind == TransportEventKind::Message) {
                 if (messageType(te.text) == "welcome") {
                     const json::Value root = json::parse(te.text);
                     welcomeSeat = root.get("seat").asInt(-99);
+                }
+                if (messageType(te.text) == "seats") {
+                    names.clear();
+                    for (const json::Value& v : json::parse(te.text).get("names").asArray())
+                        names.push_back(v.asString());
                 }
                 Event ev;
                 if (parseEventMessage(te.text, ev)) events.push_back(ev);
@@ -52,7 +58,7 @@ struct Joiner {
 
 TEST_CASE("net: a TCP joiner is seated, dealt in, and can play its turn") {
     HostLink host;
-    REQUIRE(host.start(4, 200, 30, 1.0f, false, 1000, true, 0, false));
+    REQUIRE(host.start(4, 200, 30, 1.0f, false, 1000, true, 0, false, "Hosty"));
     const int port = host.snapshot().tcpPort;
     REQUIRE(port > 0);
     CHECK_FALSE(host.snapshot().tcpFailed);
@@ -78,6 +84,18 @@ TEST_CASE("net: a TCP joiner is seated, dealt in, and can play its turn") {
         std::this_thread::sleep_for(10ms);
     }
     CHECK(host.snapshot().occupied[1] == 1);
+    // The hello name reached the host's lobby (and the seats broadcast).
+    REQUIRE(host.snapshot().names.size() == 4);
+    CHECK(host.snapshot().names[0] == "Hosty");
+    CHECK(host.snapshot().names[1] == "Ramesh");
+    // ... and the joiner sees both names in the seats broadcast.
+    for (int i = 0; i < 100 && (joiner.names.size() < 2 || joiner.names[1] != "Ramesh"); ++i) {
+        joiner.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(joiner.names.size() == 4);
+    CHECK(joiner.names[0] == "Hosty");
+    CHECK(joiner.names[1] == "Ramesh");
     CHECK(host.snapshot().wallets[1] == 1500);
 
     host.startMatch(4242, 0, 1000);
@@ -148,4 +166,28 @@ TEST_CASE("net: a TCP joiner is seated, dealt in, and can play its turn") {
     }
     CHECK(host.snapshot().occupied[1] == 0);
     host.stop();
+}
+
+TEST_CASE("net: hello, welcome and seats carry player names") {
+    const std::string hello = helloMessage(500, "Ramesh");
+    const json::Value h = json::parse(hello);
+    CHECK(messageType(hello) == "hello");
+    CHECK(h.get("coins").asInt(0) == 500);
+    CHECK(h.get("name").asString() == "Ramesh");
+
+    const std::vector<std::string> names{"Host", "Ramesh", "", ""};
+    const json::Value w = json::parse(welcomeMessage(1, 4, 200, 0, names));
+    CHECK(messageType(welcomeMessage(1, 4, 200, 0, names)) == "welcome");
+    CHECK(w.get("seat").asInt(-1) == 1);
+    REQUIRE(w.get("names").asArray().size() == 4);
+    CHECK(w.get("names").asArray()[0].asString() == "Host");
+    CHECK(w.get("names").asArray()[1].asString() == "Ramesh");
+    CHECK(w.get("names").asArray()[2].asString() == "");
+
+    const std::string seats = seatsMessage(std::vector<int>{1, 1, 0, 0}, 4, false, names);
+    const json::Value s = json::parse(seats);
+    CHECK(messageType(seats) == "seats");
+    CHECK(s.get("occupied").asArray().size() == 4);
+    REQUIRE(s.get("names").asArray().size() == 4);
+    CHECK(s.get("names").asArray()[3].asString() == "");
 }

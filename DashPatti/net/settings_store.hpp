@@ -10,7 +10,13 @@ struct Settings {
     float speed = 1.0f;         // 0.5 .. 2.0
     int aiLevel = 0;            // computer players: 0 = Default, 1 = Monte-Carlo
     std::string language = "en";  // "en" | "ne"
+    std::string playerName;      // display name sent to other players
 };
+
+// Player names are drawn with the baked atlas and travel over the wire, so
+// only ASCII letters/digits/spaces are kept: runs of spaces collapse, the
+// result is trimmed and capped at 16 characters.  Empty means "no name".
+std::string sanitizePlayerName(const std::string& raw);
 
 // settings.json next to the working directory.
 class SettingsStore {

@@ -26,6 +26,7 @@
 #include "client_transport.hpp"
 #include "discovery.hpp"
 #include "host_address.hpp"
+#include "settings_store.hpp"
 #include "wire.hpp"
 
 #ifdef PLATFORM_ANDROID
@@ -41,6 +42,7 @@ struct LobbySnap {
     int hostSeat = 0;
     std::vector<int> occupied;  // per seat: 1 = a player (host seat always 1)
     std::vector<int> wallets;   // per seat: reported wallet, -1 = unknown
+    std::vector<std::string> names;  // per seat: display name, "" = none
     bool started = false;       // a match is running in the room
     std::string ip;
     int tcpPort = 8081;
@@ -59,7 +61,8 @@ public:
     // useBt (Android) opens the RFCOMM server. Returns false if the worker
     // is already running or every requested transport failed to open.
     bool start(int tableSize, int stake, int aiPlayouts, float speed, bool verbose,
-               int hostWallet, bool useTcp, int tcpPort, bool useBt);
+               int hostWallet, bool useTcp, int tcpPort, bool useBt,
+               const std::string& hostName = "");
     void stop();
     bool running() const { return running_.load(); }
 
@@ -77,6 +80,11 @@ public:
     LobbySnap snapshot() const {
         std::lock_guard<std::mutex> lock(snapMutex_);
         return snap_;
+    }
+    // Per-seat display names only (cheap refresh for the gameplay plates).
+    std::vector<std::string> names() const {
+        std::lock_guard<std::mutex> lock(snapMutex_);
+        return snap_.names;
     }
     const std::string& ip() const { return ip_; }
 
@@ -124,6 +132,7 @@ private:
     std::map<PeerId, std::chrono::steady_clock::time_point> lastSeen_;
     std::vector<int> occupied_;
     std::vector<int> wallets_;
+    std::vector<std::string> names_;
     bool started_ = false;
 
     std::mutex localMutex_;
@@ -141,7 +150,7 @@ private:
 
 inline bool HostLink::start(int tableSize, int stake, int aiPlayouts, float speed,
                             bool verbose, int hostWallet, bool useTcp, int tcpPort,
-                            bool useBt) {
+                            bool useBt, const std::string& hostName) {
     stop();
     seatCount_ = std::max(2, std::min(4, tableSize));
     stake_ = stake;
@@ -153,6 +162,8 @@ inline bool HostLink::start(int tableSize, int stake, int aiPlayouts, float spee
     occupied_[0] = 1;
     wallets_.assign(static_cast<size_t>(seatCount_), -1);
     wallets_[0] = hostWallet;
+    names_.assign(static_cast<size_t>(seatCount_), std::string());
+    names_[0] = sanitizePlayerName(hostName);
     started_ = false;
     tcpFailed_ = false;
     btFailed_ = false;
@@ -244,6 +255,7 @@ inline void HostLink::publishSnap() {
     snap_.hostSeat = 0;
     snap_.occupied = occupied_;
     snap_.wallets = wallets_;
+    snap_.names = names_;
     snap_.started = started_;
     snap_.ip = ip_;
     snap_.tcpPort = tcpPort_;
@@ -267,7 +279,7 @@ inline void HostLink::sendToSeat(int seat, const std::string& msg) {
 }
 
 inline void HostLink::broadcastSeats() {
-    const std::string msg = seatsMessage(occupied_, seatCount_, started_);
+    const std::string msg = seatsMessage(occupied_, seatCount_, started_, names_);
     for (const auto& kv : seatPeer_) sendToPeer(kv.second, msg);
     publishSnap();
 }
@@ -279,14 +291,14 @@ inline void HostLink::assignSeat(PeerId peer) {
         occupied_[static_cast<size_t>(s)] = 1;
         peerSeat_[peer] = s;
         seatPeer_[s] = peer;
-        sendToPeer(peer, welcomeMessage(s, seatCount_, stake_, 0));
+        sendToPeer(peer, welcomeMessage(s, seatCount_, stake_, 0, names_));
         if (started_) sendToPeer(peer, snapshotMessage(room_.session(), s));
         broadcastSeats();
         return;
     }
     // Table full: tell the peer, then drop it (welcome flushes best-effort
     // inside TcpTransport::send / the BT sink before the close).
-    sendToPeer(peer, welcomeMessage(-1, seatCount_, stake_, 0));
+    sendToPeer(peer, welcomeMessage(-1, seatCount_, stake_, 0, names_));
     if (tcp_ && peer < 2000000) tcp_->close(peer);
 #ifdef PLATFORM_ANDROID
     else if (relay_) relay_->close(peer);
@@ -302,6 +314,8 @@ inline void HostLink::freeSeat(PeerId peer) {
     seatPeer_.erase(seat);
     if (seat >= 0 && seat < static_cast<int>(occupied_.size()))
         occupied_[static_cast<size_t>(seat)] = 0;
+    if (seat >= 0 && seat < static_cast<int>(names_.size()))
+        names_[static_cast<size_t>(seat)].clear();
     if (started_) room_.setSeatHuman(seat, false);  // AI takes over the seat
     broadcastSeats();
 }
@@ -329,11 +343,19 @@ inline void HostLink::handleTransport(const TransportEvent& ev) {
     if (type == "hello") {
         const json::Value root = json::parse(ev.text);
         const int coins = root.get("coins").asInt(-1);
+        bool changed = false;
         if (coins >= 0 && seat >= 0 && seat < static_cast<int>(wallets_.size())) {
             wallets_[static_cast<size_t>(seat)] = coins;
             room_.setSeatCoins(seat, coins);
-            publishSnap();
+            changed = true;
         }
+        const std::string name = sanitizePlayerName(root.get("name").asString());
+        if (seat >= 0 && seat < static_cast<int>(names_.size()) && names_[static_cast<size_t>(seat)] != name) {
+            names_[static_cast<size_t>(seat)] = name;
+            changed = true;
+            broadcastSeats();
+        }
+        if (changed) publishSnap();
         return;
     }
     if (type == "cmd") {

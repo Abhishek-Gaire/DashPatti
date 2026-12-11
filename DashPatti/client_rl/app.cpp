@@ -653,6 +653,7 @@ bool App::init(int argc, char** argv) {
     sound::setSfxEnabled(settings_.sfx);
     sound::setMusicEnabled(settings_.music);
     settingsStore_.load(settings_);
+    nameText_ = settings_.playerName;
     statsStore_.load(stats_);
     i18n::setLang(settings_.language == "ne" ? i18n::Lang::Ne : i18n::Lang::En);
 
@@ -734,8 +735,10 @@ void App::update(float dt) {
             room_.update(dt);
             break;
         case NetMode::Host:
-            if (host_)
+            if (host_) {
                 for (const Event& ev : host_->drainLocal()) onRoomEvent(ev);
+                seatNames_ = host_->names();
+            }
             break;
         case NetMode::JoinTcp:
         case NetMode::JoinBt:
@@ -788,7 +791,8 @@ void App::update(float dt) {
             connectJoinText();
         }
     }
-    const bool wantKeyboard = scene_ == Scene::Join && joinFocus_;
+    const bool wantKeyboard = (scene_ == Scene::Join && joinFocus_) ||
+                              (scene_ == Scene::Settings && nameFocus_);
     if (wantKeyboard != kbShown_) {
         kbShown_ = wantKeyboard;
         android::showSoftKeyboard(wantKeyboard, true);
@@ -1549,6 +1553,14 @@ void App::drawSettings() {
     const float rowH = 68.0f;
     const float groupGap = 16.0f;
     float y = 122.0f;
+
+    // ---- group 0: your name --------------------------------------------------
+    panel(y, rowH);
+    rowLabels(y, rowH, "set_name_label", "set_name_sub");
+    drawTextField("btn-name", px::Rect{ctrlRight - 270.0f, y + 8.0f, 270.0f, rowH - 16.0f},
+                  i18n::t("set_name_ph"), nameText_, nameFocus_);
+    if (nameFocus_) handleTextFieldKeys(nameText_, 16);
+    y += rowH + groupGap;
 
     // ---- group 1: language ---------------------------------------------------
     panel(y, rowH);
@@ -2381,8 +2393,12 @@ void App::drawLobbyHost() {
         const Color dot = occupied ? theme::green() : Color{goldHi.r, goldHi.g, goldHi.b, 90};
         DrawCircle(static_cast<int>(panelX + padX + 8.0f), static_cast<int>(ry + 15.0f), 7.0f,
                    dot);
-        std::string label = s == 0 ? i18n::t("seatYou")
-                                   : occupied ? i18n::t("seatFriend") : i18n::t("seatOpen");
+        const bool named = s < static_cast<int>(snap.names.size()) &&
+                           !snap.names[static_cast<size_t>(s)].empty();
+        std::string label = named ? snap.names[static_cast<size_t>(s)]
+                                  : (s == 0 ? i18n::t("seatYou")
+                                            : occupied ? i18n::t("seatFriend")
+                                                       : i18n::t("seatOpen"));
         if (s == 0) label += " · HOST";
         px::rawLabel(label, px::Rect{panelX + padX + 28.0f, ry + 4.0f, 320, 24}, 19,
                      occupied || s == 0 ? cream : dim);
@@ -2443,8 +2459,12 @@ void App::drawLobbyJoin() {
         const Color dot = occupied ? theme::green() : Color{goldHi.r, goldHi.g, goldHi.b, 90};
         DrawCircle(static_cast<int>(panelX + padX + 8.0f), static_cast<int>(ry + 15.0f), 7.0f,
                    dot);
-        std::string label = mine ? i18n::t("seatYou")
-                                 : occupied ? i18n::t("seatFriend") : i18n::t("seatOpen");
+        const bool named = s < static_cast<int>(seatNames_.size()) &&
+                           !seatNames_[static_cast<size_t>(s)].empty();
+        std::string label = named ? seatNames_[static_cast<size_t>(s)]
+                                  : (mine ? i18n::t("seatYou")
+                                          : occupied ? i18n::t("seatFriend")
+                                                     : i18n::t("seatOpen"));
         px::rawLabel(label, px::Rect{panelX + padX + 28.0f, ry + 4.0f, 320, 24}, 19,
                      mine ? goldHi : occupied ? cream : dim);
     }
@@ -2461,6 +2481,66 @@ void App::drawLobbyJoin() {
               connected ? dim : theme::red(), px::Align::Center);
     px::button(hits_, "btn-leave-lobby", px::Rect{440, y + seatsH + 64.0f, 400, 52},
                "game_leave", true, 20);
+}
+
+// One reusable single-line field: dark rounded box, focus ring, blinking
+// caret and (while focused) paste/clear buttons.  The owner feeds typed input
+// through handleTextFieldKeys.
+void App::drawTextField(const std::string& idPrefix, px::Rect r,
+                        const std::string& placeholder, std::string& text, bool& focus) {
+    const Color cream = theme::textMain();
+    const Color dim = theme::textDim();
+    const Color goldHi = theme::gold();
+    const float now = static_cast<float>(GetTime());
+    const Rectangle field{r.x, r.y, r.w, r.h};
+    px::rounded(field, 14.0f, Color{5, 22, 22, 190});
+    px::roundedOutline(field, 14.0f, 1.5f,
+                       focus ? goldHi : Color{goldHi.r, goldHi.g, goldHi.b, 120});
+    const std::string shown = text.empty() ? placeholder : text;
+    const Color shownColor = text.empty() ? Color{dim.r, dim.g, dim.b, 150} : cream;
+    i18n::drawRaw(shown, field.x + 26.0f, field.y + field.height * 0.5f - 13.0f, 24,
+                  shownColor);
+    if (focus && static_cast<int>(now * 2.0f) % 2 == 0) {
+        const float cx = field.x + 26.0f + i18n::widthRaw(shown, 24) + 3.0f;
+        DrawRectangleRec(Rectangle{cx, field.y + 14.0f, 2.5f, field.height - 28.0f}, goldHi);
+    }
+    hits_.add(idPrefix + "-field", r);
+    if (focus) {
+        px::button(hits_, idPrefix + "-paste",
+                   px::Rect{field.x + field.width - 148.0f, field.y + 11.0f, 66, 34}, "paste",
+                   true, 15);
+        if (!text.empty())
+            px::button(hits_, idPrefix + "-clear",
+                       px::Rect{field.x + field.width - 70.0f, field.y + 11.0f, 44, 34}, "x",
+                       true, 16);
+    }
+}
+
+bool App::handleTextFieldKeys(std::string& text, std::size_t maxLen) {
+    for (int iter = 0; iter < 32; ++iter) {
+        const int cp = nextTypedChar();
+        if (cp == 0) break;
+        if (cp == '\b' || cp == 127) {
+            if (!text.empty()) text.pop_back();
+        } else if (cp == '\n' || cp == '\r') {
+            return true;
+        } else if (cp >= 32 && cp < 127 && text.size() < maxLen) {
+            text.push_back(static_cast<char>(cp));
+        }
+    }
+    return false;
+}
+
+void App::commitName() {
+    if (!nameFocus_) return;
+    nameFocus_ = false;
+    const std::string clean = sanitizePlayerName(nameText_);
+    nameText_ = clean;
+    if (settings_.playerName != clean) {
+        settings_.playerName = clean;
+        saveSettings();
+        showToast(i18n::t("set_saved"));
+    }
 }
 
 // Join screen (local only — nothing is sent until CONNECT): address field,
@@ -2480,25 +2560,8 @@ void App::drawJoin() {
 
     // ---- address field ---------------------------------------------------------
     const float fieldY = 156.0f, fieldH = 56.0f;
-    const Rectangle field{panelX, fieldY, panelW, fieldH};
-    px::rounded(field, 14.0f, Color{5, 22, 22, 190});
-    px::roundedOutline(field, 14.0f, 1.5f,
-                       joinFocus_ ? goldHi : Color{goldHi.r, goldHi.g, goldHi.b, 120});
-    const std::string shown = joinText_.empty() ? std::string("192.168.1.4") : joinText_;
-    const Color shownColor = joinText_.empty() ? Color{dim.r, dim.g, dim.b, 150} : cream;
-    i18n::drawRaw(shown, field.x + padX, field.y + fieldH * 0.5f - 13.0f, 24, shownColor);
-    if (joinFocus_ && static_cast<int>(now * 2.0f) % 2 == 0) {
-        const float cx = field.x + padX + i18n::widthRaw(shown, 24) + 3.0f;
-        DrawRectangleRec(Rectangle{cx, field.y + 14.0f, 2.5f, fieldH - 28.0f}, goldHi);
-    }
-    hits_.add("btn-join-field", px::Rect{field.x, field.y, field.width, field.height});
-    if (joinFocus_) {
-        px::button(hits_, "btn-join-paste", px::Rect{field.x + field.width - 148.0f, field.y + 11.0f, 66, 34},
-                   "paste", true, 15);
-        if (!joinText_.empty())
-            px::button(hits_, "btn-join-clear", px::Rect{field.x + field.width - 70.0f, field.y + 11.0f, 44, 34},
-                       "x", true, 16);
-    }
+    drawTextField("btn-join", px::Rect{panelX, fieldY, panelW, fieldH}, "192.168.1.4",
+                  joinText_, joinFocus_);
 
     // ---- connect row -------------------------------------------------------------
     const float btnY = fieldY + fieldH + 16.0f;
@@ -2580,20 +2643,7 @@ void App::drawJoin() {
 #endif
 
     // ---- typed input (desktop keyboard + Android IME queue) -------------------------
-    if (joinFocus_) {
-        for (int iter = 0; iter < 32; ++iter) {
-            const int cp = nextTypedChar();
-            if (cp == 0) break;
-            if (cp == '\b' || cp == 127) {
-                if (!joinText_.empty()) joinText_.pop_back();
-            } else if (cp == '\n' || cp == '\r') {
-                connectJoinText();
-                break;
-            } else if (cp >= 32 && cp < 127 && joinText_.size() < 40) {
-                joinText_.push_back(static_cast<char>(cp));
-            }
-        }
-    }
+    if (joinFocus_ && handleTextFieldKeys(joinText_, 40)) connectJoinText();
 }
 
 
@@ -2622,7 +2672,10 @@ void App::drawGameplay() {
     for (int slot = 0; slot < 4; ++slot) {
         const int seat = (mine + slot) % seatTotal;
         px::SeatView& s = view.seats[slot];
-        s.name = slot == 0 ? i18n::t("seat_you") : i18n::t(kSeatKeys[seat & 3]);
+        const bool named = seat < static_cast<int>(seatNames_.size()) &&
+                           !seatNames_[static_cast<size_t>(seat)].empty();
+        s.name = named ? seatNames_[static_cast<size_t>(seat)]
+                       : (slot == 0 ? i18n::t("seat_you") : i18n::t(kSeatKeys[seat & 3]));
         s.initial = kAvatars[seat & 3];
         s.cards = slot == 0 ? static_cast<int>(state_.hand.size())
                             : (seat < static_cast<int>(state_.counts.size())
@@ -2924,8 +2977,10 @@ void App::startHosting(bool useBt) {
     host_->setSnapshotPath(kSnapshotFileName);
     const int playouts = std::max(30, static_cast<int>(kMcPlayouts * settings_.speed));
     host_->start(lobbySeats_, settings_.stake, playouts, settings_.speed, verbose_,
-                 stats_.coins, !useBt, hostTcpPort_, useBt);
+                 stats_.coins, !useBt, hostTcpPort_, useBt, settings_.playerName);
     mode_ = NetMode::Host;
+    seatNames_.assign(static_cast<size_t>(lobbySeats_), std::string());
+    seatNames_[0] = settings_.playerName;
     state_.localSeat = 0;
     state_.reset();
     scene_ = Scene::Lobby;
@@ -2979,6 +3034,7 @@ void App::disconnectJoin() {
     remoteOccupied_.clear();
     remoteSeatCount_ = 0;
     remoteStarted_ = false;
+    seatNames_.clear();
     state_.localSeat = 0;
     state_.reset();
 }
@@ -3002,6 +3058,12 @@ void App::handleJoinPayload(const std::string& text) {
         if (seat >= 0 && seat < static_cast<int>(state_.coins.size()))
             state_.coins[static_cast<size_t>(seat)] = stats_.coins;
         state_.stake = root.get("stake").asInt(state_.stake);
+        seatNames_.assign(static_cast<size_t>(std::max(0, remoteSeatCount_)), std::string());
+        {
+            const json::Array& names = root.get("names").asArray();
+            for (size_t i = 0; i < names.size() && i < seatNames_.size(); ++i)
+                seatNames_[i] = names[i].asString();
+        }
         walletBeforeMatch_ = stats_.coins;
         matchOverPending_ = false;
         joinStatus_.clear();
@@ -3016,6 +3078,13 @@ void App::handleJoinPayload(const std::string& text) {
         remoteSeatCount_ = root.get("seatCount").asInt(remoteSeatCount_);
         remoteStarted_ = root.get("started").asInt(0) != 0;
         if (remoteSeatCount_ > 0) state_.seatCount = remoteSeatCount_;
+        if (seatNames_.size() != static_cast<size_t>(std::max(0, remoteSeatCount_)))
+            seatNames_.assign(static_cast<size_t>(std::max(0, remoteSeatCount_)), std::string());
+        {
+            const json::Array& names = root.get("names").asArray();
+            for (size_t i = 0; i < names.size() && i < seatNames_.size(); ++i)
+                seatNames_[i] = names[i].asString();
+        }
         return;
     }
     if (type == "state") {
@@ -3051,10 +3120,10 @@ void App::pollJoin(float dt) {
             joinStatus_ = i18n::t("joinConnecting");
             reconnectT_ = 0.0f;
             if (mode_ == NetMode::JoinTcp && joinTcp_)
-                joinTcp_->sendText(helloMessage(stats_.coins));
+                joinTcp_->sendText(helloMessage(stats_.coins, settings_.playerName));
 #ifdef PLATFORM_ANDROID
             else if (mode_ == NetMode::JoinBt && joinBt_)
-                joinBt_->sendText(helloMessage(stats_.coins));
+                joinBt_->sendText(helloMessage(stats_.coins, settings_.playerName));
 #endif
         } else if (ev.kind == TransportEventKind::Message) {
             handleJoinPayload(ev.text);
@@ -3091,6 +3160,8 @@ void App::startMatch() {
     state_.reset();
     state_.coins.assign(seats.size(), 0);
     state_.coins[0] = stats_.coins;
+    seatNames_.assign(seats.size(), std::string());
+    seatNames_[0] = settings_.playerName;
     showDeclare_ = false;
 
     Command cmd;
@@ -3151,6 +3222,9 @@ void App::onClick(const std::string& id) {
     if (joinFocus_ && id != "btn-join-field" && id != "btn-join-clear" &&
         id != "btn-join-paste")
         joinFocus_ = false;
+    if (nameFocus_ && id != "btn-name-field" && id != "btn-name-clear" &&
+        id != "btn-name-paste")
+        commitName();
 
     if (id == "btn-back" || id == "btn-home") sound::play("ui_back");
     else if (id == "btn-music" || id == "btn-sfx" ||
@@ -3215,6 +3289,18 @@ void App::onClick(const std::string& id) {
         return;
     }
     if (id == "btn-join-connect") { connectJoinText(); return; }
+    if (id == "btn-name-field") { nameFocus_ = true; return; }
+    if (id == "btn-name-clear") { nameText_.clear(); return; }
+    if (id == "btn-name-paste") {
+        std::string pasted;
+#ifdef PLATFORM_ANDROID
+        android::getClipboardText(pasted);
+#else
+        if (const char* clip = GetClipboardText()) pasted = clip;
+#endif
+        nameText_ = sanitizePlayerName(pasted);
+        return;
+    }
     if (id == "btn-join-field") { joinFocus_ = true; return; }
     if (id == "btn-join-clear") { joinText_.clear(); return; }
     if (id == "btn-join-paste") {
@@ -3512,6 +3598,9 @@ void App::resumeGame() {
             room_.setHandler(static_cast<int>(i),
                               [this](const Event& ev) { onRoomEvent(ev); });
     }
+    seatNames_.assign(seats.size(), std::string());
+    if (localSeat >= 0 && localSeat < static_cast<int>(seatNames_.size()))
+        seatNames_[static_cast<size_t>(localSeat)] = settings_.playerName;
 
     // Rebuild the client mirror from the restored session's snapshot for
     // the local seat.

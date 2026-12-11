@@ -206,7 +206,10 @@
     "resume_body": "The match was saved while you were playing. Continue it, or start a new game.",
     "resume_continue": "Continue",
     "resume_new": "New game",
-    "resume_invalid": "That save is not a match snapshot."
+    "resume_invalid": "That save is not a match snapshot.",
+    "set_name_label": "Your name",
+    "set_name_sub": "Shown to other players",
+    "set_name_ph": "Player"
   },
   "ne": {
     "app_title": "दस पत्ती - DashPatti",
@@ -415,6 +418,9 @@
     "resume_body": "खेल जाँदा यसरी सुरक्षित गरिएको थियो। त्यसलाई जारी राख्नुहोस् वा नयाँ खेल सुरु गर्नुहोस्।",
     "resume_continue": "जारी राख्नुहोस्",
     "resume_new": "नयाँ खेल",
-    "resume_invalid": "त्यो बचाव म्याच स्न्यापस्ट छैन।"
+    "resume_invalid": "त्यो बचाव म्याच स्न्यापस्ट छैन।",
+    "set_name_label": "तपाईंको नाम",
+    "set_name_sub": "अरू खेलाडीलाई देखाइन्छ",
+    "set_name_ph": "खेलाडी"
   }
 }

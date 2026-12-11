@@ -10,6 +10,25 @@ namespace dash {
 
 SettingsStore::SettingsStore(std::string path) : path_(std::move(path)) {}
 
+std::string sanitizePlayerName(const std::string& raw) {
+    std::string out;
+    bool lastSpace = false;
+    for (char c : raw) {
+        const bool alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool digit = c >= '0' && c <= '9';
+        if (alpha || digit) {
+            out.push_back(c);
+            lastSpace = false;
+        } else if (c == ' ' && !out.empty() && !lastSpace) {
+            out.push_back(' ');
+            lastSpace = true;
+        }
+        if (out.size() >= 16) break;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
 bool SettingsStore::load(Settings& out) const {
     std::ifstream in(path_);
     if (!in) return false;
@@ -24,6 +43,7 @@ bool SettingsStore::load(Settings& out) const {
     if (root.has("speed")) s.speed = static_cast<float>(root.get("speed").asDouble(s.speed));
     if (root.has("aiLevel")) s.aiLevel = root.get("aiLevel").asInt(s.aiLevel) == 1 ? 1 : 0;
     if (root.has("language")) s.language = root.get("language").asString(s.language);
+    if (root.has("playerName")) s.playerName = sanitizePlayerName(root.get("playerName").asString());
     if (s.language != "ne") s.language = "en";
     out = s;
     return true;
@@ -37,6 +57,7 @@ bool SettingsStore::save(const Settings& settings) const {
     o["speed"] = json::Value::makeNumber(settings.speed);
     o["aiLevel"] = json::Value::makeNumber(settings.aiLevel);
     o["language"] = json::Value::makeString(settings.language);
+    o["playerName"] = json::Value::makeString(sanitizePlayerName(settings.playerName));
     std::ofstream out(path_);
     if (!out) return false;
     out << json::dump(json::Value::makeObject(o));

@@ -32,9 +32,11 @@ bool parseEventMessage(const std::string& payload, Event& out);
 std::string commandMessage(const Command& cmd);
 bool parseCommandMessage(const std::string& payload, Command& out);
 
-std::string welcomeMessage(int seat, int seatCount, int stake, int hostSeat);
-std::string seatsMessage(const std::vector<int>& occupied, int seatCount, bool started);
-std::string helloMessage(int coins);
+std::string welcomeMessage(int seat, int seatCount, int stake, int hostSeat,
+                           const std::vector<std::string>& names = {});
+std::string seatsMessage(const std::vector<int>& occupied, int seatCount, bool started,
+                         const std::vector<std::string>& names = {});
+std::string helloMessage(int coins, const std::string& name = "");
 inline const char* pingMessage() { return "{\"type\":\"ping\"}"; }
 inline const char* pongMessage() { return "{\"type\":\"pong\"}"; }
 
