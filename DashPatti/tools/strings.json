@@ -210,7 +210,12 @@
     "set_name_label": "Your name",
     "set_name_sub": "Shown to other players",
     "set_name_ph": "Player",
-    "game_hint": "Hint"
+    "game_hint": "Hint",
+    "set_theme_label": "Theme",
+    "set_theme_sub": "Table colours",
+    "set_theme_classic": "Classic",
+    "set_theme_midnight": "Midnight",
+    "set_theme_crimson": "Crimson"
   },
   "ne": {
     "app_title": "दस पत्ती - DashPatti",
@@ -423,6 +428,11 @@
     "set_name_label": "तपाईंको नाम",
     "set_name_sub": "अरू खेलाडीलाई देखाइन्छ",
     "set_name_ph": "खेलाडी",
-    "game_hint": "सङ्केत"
+    "game_hint": "सङ्केत",
+    "set_theme_label": "रङ",
+    "set_theme_sub": "टेबलको रङ",
+    "set_theme_classic": "क्लासिक",
+    "set_theme_midnight": "मध्यरात",
+    "set_theme_crimson": "गाढा रातो"
   }
 }

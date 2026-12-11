@@ -44,6 +44,7 @@ bool SettingsStore::load(Settings& out) const {
     if (root.has("aiLevel")) s.aiLevel = root.get("aiLevel").asInt(s.aiLevel) == 1 ? 1 : 0;
     if (root.has("language")) s.language = root.get("language").asString(s.language);
     if (root.has("playerName")) s.playerName = sanitizePlayerName(root.get("playerName").asString());
+    if (root.has("theme")) s.theme = std::max(0, std::min(2, root.get("theme").asInt(s.theme)));
     if (s.language != "ne") s.language = "en";
     out = s;
     return true;
@@ -58,6 +59,7 @@ bool SettingsStore::save(const Settings& settings) const {
     o["aiLevel"] = json::Value::makeNumber(settings.aiLevel);
     o["language"] = json::Value::makeString(settings.language);
     o["playerName"] = json::Value::makeString(sanitizePlayerName(settings.playerName));
+    o["theme"] = json::Value::makeNumber(std::max(0, std::min(2, settings.theme)));
     std::ofstream out(path_);
     if (!out) return false;
     out << json::dump(json::Value::makeObject(o));

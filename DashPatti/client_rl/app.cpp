@@ -656,6 +656,7 @@ bool App::init(int argc, char** argv) {
     nameText_ = settings_.playerName;
     statsStore_.load(stats_);
     i18n::setLang(settings_.language == "ne" ? i18n::Lang::Ne : i18n::Lang::En);
+    px::applyTheme(settings_.theme);
 
     // Daily check-in: +500 coins for opening the game on a new calendar
     // day (a fresh install has no claim date yet, so it is granted too).
@@ -1550,8 +1551,8 @@ void App::drawSettings() {
         hits_.add(id, px::Rect{tx - 6.0f, ty - 6.0f, tw + 12.0f, th + 12.0f});
     };
 
-    const float rowH = 68.0f;
-    const float groupGap = 16.0f;
+    const float rowH = 58.0f;
+    const float groupGap = 10.0f;
     float y = 122.0f;
 
     // ---- group 0: your name --------------------------------------------------
@@ -1574,8 +1575,22 @@ void App::drawSettings() {
     }
     y += rowH + groupGap;
 
+    // ---- group 1b: theme ------------------------------------------------------
+    panel(y, rowH);
+    rowLabels(y, rowH, "set_theme_label", "set_theme_sub");
+    {
+        const std::string labels[3] = {i18n::t("set_theme_classic"),
+                                       i18n::t("set_theme_midnight"),
+                                       i18n::t("set_theme_crimson")};
+        const bool sel[3] = {settings_.theme == 0, settings_.theme == 1,
+                             settings_.theme == 2};
+        const char* ids[3] = {"btn-theme-0", "btn-theme-1", "btn-theme-2"};
+        segmented(y, rowH, 3, labels, sel, ids);
+    }
+    y += rowH + groupGap;
+
     // ---- group 2: game (stake + speed + AI level) --------------------------------------
-    const float stakeH = 88.0f;
+    const float stakeH = 84.0f;
     panel(y, stakeH + 2.0f * rowH);
     rowLabels(y, stakeH, "stake", "set_stake_sub");
     {
@@ -3231,7 +3246,8 @@ void App::onClick(const std::string& id) {
     if (id == "btn-back" || id == "btn-home") sound::play("ui_back");
     else if (id == "btn-music" || id == "btn-sfx" ||
              id.rfind("btn-language", 0) == 0 || id.rfind("btn-speed-", 0) == 0 ||
-             id.rfind("btn-table-", 0) == 0 || id.rfind("btn-ailevel-", 0) == 0) {
+             id.rfind("btn-table-", 0) == 0 || id.rfind("btn-ailevel-", 0) == 0 ||
+             id.rfind("btn-theme-", 0) == 0) {
         sound::play("ui_toggle");
     } else {
         sound::play("ui_click");
@@ -3404,6 +3420,12 @@ void App::onClick(const std::string& id) {
         room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts * settings_.speed)));
         saveSettings();
         showToast(i18n::t("set_saved"));
+        return;
+    }
+    if (id.rfind("btn-theme-", 0) == 0) {
+        settings_.theme = std::atoi(id.c_str() + 10);
+        px::applyTheme(settings_.theme);
+        saveSettings();
         return;
     }
     if (id == "btn-language-en" || id == "btn-language-ne") {

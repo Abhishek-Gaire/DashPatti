@@ -136,6 +136,7 @@ TEST_CASE("room: the settings and the stats round-trip") {
     s.sfx = true;
     s.speed = 1.5f;
     s.language = "ne";
+    s.theme = 2;
     REQUIRE(store.save(s));
 
     Settings loaded;
@@ -145,6 +146,7 @@ TEST_CASE("room: the settings and the stats round-trip") {
     CHECK(loaded.sfx == true);
     CHECK(loaded.speed == 1.5f);
     CHECK(loaded.language == "ne");
+    CHECK(loaded.theme == 2);
 
     StatsStore statsStore("test_stats.json");
     Stats stats;

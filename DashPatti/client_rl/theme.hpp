@@ -1,25 +1,33 @@
 #pragma once
 #include "raylib.h"
 
-// Shared palette.  These are the gameplay table colours so the menus, the
-// lobby and the overlays use exactly the same visual language as the table.
+#include "px/px_style.hpp"
+
+// Shared palette.  These forward to the switchable px palette so the menus,
+// the lobby and the overlays use exactly the same visual language as the
+// table - and follow the theme picked in Settings.
 namespace dash::theme {
 
-inline Color background() { return Color{14, 59, 58, 255}; }       // felt
-inline Color panel() { return Color{5, 20, 20, 205}; }           // dark teal
-inline Color panelLight() { return Color{14, 50, 48, 235}; }
-inline Color panelEdge() { return Color{224, 180, 92, 120}; }     // gold, dim
-inline Color accent() { return Color{224, 180, 92, 255}; }        // gold
-inline Color accentDark() { return Color{166, 124, 46, 255}; }    // goldDark
-inline Color gold() { return Color{224, 180, 92, 255}; }
-inline Color green() { return Color{127, 214, 162, 255}; }        // ok
-inline Color red() { return Color{226, 106, 106, 255}; }
-inline Color textMain() { return Color{243, 232, 207, 255}; }     // cream
-inline Color textDim() { return Color{243, 232, 207, 180}; }
-inline Color cardFace() { return Color{243, 232, 207, 255}; }
-inline Color cardEdge() { return Color{8, 25, 26, 255}; }         // ink
-inline Color cardBack() { return Color{10, 42, 43, 255}; }        // feltDeep
-inline Color tableGreen() { return Color{14, 59, 58, 255}; }      // felt
+inline Color withAlpha(Color c, unsigned char a) {
+    c.a = a;
+    return c;
+}
+
+inline Color background() { return px::felt(); }
+inline Color panel() { return withAlpha(px::ink(), 205); }        // dark teal
+inline Color panelLight() { return withAlpha(px::mix(px::felt(), px::cream(), 0.06f), 235); }
+inline Color panelEdge() { return withAlpha(px::gold(), 120); }
+inline Color accent() { return px::gold(); }
+inline Color accentDark() { return px::goldDark(); }
+inline Color gold() { return px::gold(); }
+inline Color green() { return px::ok(); }
+inline Color red() { return Color{226, 106, 106, 255}; }          // warning, theme-independent
+inline Color textMain() { return px::cream(); }
+inline Color textDim() { return withAlpha(px::cream(), 180); }
+inline Color cardFace() { return px::cream(); }
+inline Color cardEdge() { return px::ink(); }
+inline Color cardBack() { return px::feltDeep(); }
+inline Color tableGreen() { return px::felt(); }
 
 inline Color suitColor(int suit) {
     switch (suit) {

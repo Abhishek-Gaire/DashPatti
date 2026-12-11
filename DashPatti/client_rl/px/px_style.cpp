@@ -41,19 +41,46 @@ Texture2D backgroundTexture() {
     return g_background;
 }
 
+struct ThemeColors {
+    Color feltDeep, felt, feltLight, wood, gold, goldHi, goldDark, cream, wine, ink, ok;
+};
+
+// Same roles in every theme: only the felt/wood family and its accents move,
+// so every screen keeps the gold-trim, cream-type look.
+const ThemeColors kThemes[kThemeCount] = {
+    // Classic: the original dark teal table.
+    {{10, 42, 43, 255}, {14, 59, 58, 255}, {23, 96, 90, 255}, {42, 23, 16, 255},
+     {224, 180, 92, 255}, {244, 212, 137, 255}, {166, 124, 46, 255},
+     {243, 232, 207, 255}, {122, 31, 46, 255}, {8, 25, 26, 255}, {127, 214, 162, 255}},
+    // Midnight: deep indigo felt, cool cream, a paler gold.
+    {{8, 14, 38, 255}, {13, 22, 58, 255}, {30, 48, 110, 255}, {18, 12, 30, 255},
+     {214, 186, 120, 255}, {240, 224, 170, 255}, {150, 120, 60, 255},
+     {232, 236, 248, 255}, {80, 28, 70, 255}, {5, 8, 20, 255}, {120, 200, 220, 255}},
+    // Crimson: wine-red felt, warm cream, a deeper gold.
+    {{36, 8, 14, 255}, {58, 12, 20, 255}, {96, 26, 34, 255}, {28, 12, 10, 255},
+     {226, 178, 88, 255}, {246, 214, 150, 255}, {160, 112, 42, 255},
+     {246, 236, 218, 255}, {122, 20, 30, 255}, {20, 6, 8, 255}, {130, 210, 160, 255}},
+};
+
 }  // namespace
 
-Color feltDeep() { return Color{10, 42, 43, 255}; }
-Color felt() { return Color{14, 59, 58, 255}; }
-Color feltLight() { return Color{23, 96, 90, 255}; }
-Color wood() { return Color{42, 23, 16, 255}; }
-Color gold() { return Color{224, 180, 92, 255}; }
-Color goldHi() { return Color{244, 212, 137, 255}; }
-Color goldDark() { return Color{166, 124, 46, 255}; }
-Color cream() { return Color{243, 232, 207, 255}; }
-Color wine() { return Color{122, 31, 46, 255}; }
-Color ink() { return Color{8, 25, 26, 255}; }
-Color ok() { return Color{127, 214, 162, 255}; }
+void applyTheme(int index) {
+    const int i = std::max(0, std::min(kThemeCount - 1, index));
+    const ThemeColors& t = kThemes[i];
+    palette::feltDeep = t.feltDeep;
+    palette::felt = t.felt;
+    palette::feltLight = t.feltLight;
+    palette::wood = t.wood;
+    palette::gold = t.gold;
+    palette::goldHi = t.goldHi;
+    palette::goldDark = t.goldDark;
+    palette::cream = t.cream;
+    palette::wine = t.wine;
+    palette::ink = t.ink;
+    palette::ok = t.ok;
+    // The table background is baked from the palette: rebuild it lazily.
+    styleShutdown();
+}
 
 Color mix(Color a, Color b, float t) {
     return Color{static_cast<unsigned char>(colorLerp(a.r, b.r, t)),
