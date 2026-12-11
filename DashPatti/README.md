@@ -6,9 +6,10 @@ rank, and a round is won by declaring a **4 + 3 + 3** meld and throwing the
 11th card (the **faltu**).
 
 The full rules live in
-[`DashPatti_10Patti_Cpp_Tutorial.md`](../attachments/9ae19c4238c62719/DashPatti_10Patti_Cpp_Tutorial.md)
+[`DashPatti_10Patti_Cpp_Tutorial.md`](../DashPatti_10Patti_Cpp_Tutorial.md)
 (the repository conventions are in
-[`DashPatti_AGENTS.md`](../attachments/3b524f9d854dab10/DashPatti_AGENTS.md)).
+[`DashPatti_AGENTS.md`](../DashPatti_AGENTS.md), and the AI policies are
+documented in [`docs/AI_RULES.md`](docs/AI_RULES.md)).
 This README describes what is implemented here.
 
 ## Build
@@ -39,8 +40,10 @@ and OpenGL development headers.  raylib and doctest are vendored in
 ./build-rl/dashpatti_rl_client --local --verbose --seed 12345
 ```
 
-`--local` selects the in-process room (the only transport), `--verbose`
-prints every `CMD`/`EV` line, `--seed` makes the deal reproducible.
+`--local` selects single-device play against the in-process room
+(multiplayer tables are hosted/joined from the Home screen's Multiplayer
+sheet), `--verbose` prints every `CMD`/`EV` line, `--seed` makes the deal
+reproducible.
 
 Assets are looked up relative to the working directory, then next to the
 client: `client_rl/assets/DejaVuSans.ttf`, `client_rl/text_atlas.png` and
@@ -55,7 +58,7 @@ DashPatti/
 ├── net/             GameRoom (seat routing, privacy), settings + stats stores
 ├── client_rl/       the raylib client: scenes, card fan, i18n, sound
 ├── sim/             headless AI-vs-AI simulator with invariant checks
-├── tests/           doctest suites (melds, core, room, i18n)
+├── tests/           doctest suites (melds, core, room, AI, i18n)
 ├── tools/           gen_text_atlas.py, gen_sounds.py, strings.json
 ├── scripts/         rl_drive.sh (scripted GUI verification)
 └── third_party/     vendored raylib + doctest (never downloaded)
@@ -83,7 +86,8 @@ socket dependency, so the tests and the simulator link only the rules.
   other seats are counts.  `tests/test_room.cpp` and the simulator enforce
   it.
 * **Seven scenes**: Home, Settings, Stats, How to play, Lobby, Gameplay and
-  Match-over, with per-seat AI levels, a 2/3/4 player table and a
+  Match-over, with a global AI-level choice in Settings (per-seat levels
+  exist in the room for tests/simulator), a 2/3/4 player table and a
   configurable stake (100-1000).
 * **English and नेपाली**: the strings are shaped offline with Pillow/RAQM
   (HarfBuzz, FreeSans) and shipped as a string-keyed texture atlas

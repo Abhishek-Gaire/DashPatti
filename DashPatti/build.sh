@@ -35,7 +35,7 @@ $CXX "${FLAGS[@]}" -I sim sim/sim_main.cpp sim/simulator.cpp "${CORE_OBJS[@]}" -
 echo "[build] tests"
 $CXX "${FLAGS[@]}" tests/test_main.cpp tests/test_melds.cpp "${CORE_OBJS[@]}" -o "$OUT/dashpatti_melds_tests"
 $CXX "${FLAGS[@]}" tests/test_main.cpp tests/test_game_core.cpp "${CORE_OBJS[@]}" "$JSON_OBJ" -o "$OUT/dashpatti_core_tests"
-$CXX "${FLAGS[@]}" tests/test_main.cpp tests/test_room.cpp tests/test_i18n.cpp client_rl/client_state.cpp "${CORE_OBJS[@]}" "${NET_OBJS[@]}" \
+$CXX "${FLAGS[@]}" tests/test_main.cpp tests/test_room.cpp tests/test_i18n.cpp tests/test_ai.cpp client_rl/client_state.cpp "${CORE_OBJS[@]}" "${NET_OBJS[@]}" \
     -o "$OUT/dashpatti_room_tests"
 
 echo "[build] done"

@@ -6,6 +6,12 @@ implementation diverges from the obvious design, that is called out
 explicitly. The tutorial's §7 is a shorter summary; if the two disagree,
 `core/` wins.
 
+**Authority, in order:** `core/ai.cpp` (with `core/melds.cpp` /
+`core/game_core.cpp`) wins, then this doc, then the tutorial.
+
+Terms (maal, faltu, pure run, …) follow the tutorial's
+[Vocabulary](../DashPatti_10Patti_Cpp_Tutorial.md#vocabulary) table.
+
 ## Interface and selection
 
 One interface, two policies (`core/ai.hpp`):
@@ -28,9 +34,11 @@ std::unique_ptr<AiPolicy> makeAi(AiLevel lvl, uint64_t seed, int playouts = kMcP
 ```
 
 - **Settings:** `settings.aiLevel` (Settings screen, 0 = Default,
-  1 = Monte-Carlo) is applied to *every* computer seat in both local and
-  hosted matches. Hosted/joinable rooms still carry a per-seat level in
-  `SeatConfig` (the room, tests and simulator can mix levels per seat).
+  1 = Monte-Carlo) is applied to *every* computer seat, in local matches
+  and in matches hosted by a client device. Hosting runs the in-process
+  `GameRoom` on that device — there is no server binary and no listener.
+  The room still carries a per-seat level in `SeatConfig`, so tests and
+  the simulator can mix levels per seat regardless of transport.
 - **Seeds:** each seat's policy gets its own `std::mt19937_64`, seeded
   `matchSeed * 31 + seat * 977 + 7` (room `startMatch`, same formula in the
   simulator). The RNG stream is part of snapshot save/restore
@@ -67,11 +75,15 @@ Everything below is built on one hand evaluator, `scoreHand`
 |---|---|
 | `pureCovered` | Max cards groupable into runs/sets of 3–4 **subject to at least one group being a pure run** (`bestCoverageWithPureRun`) — i.e. progress toward a legal declaration. |
 | `covered` | Max cards groupable into runs/sets of 3–4, no pure-run requirement (`bestCoverage`). |
-| `runPotential` | Count of cards that belong to at least one same-suit adjacent-rank pair (A counts as adjacent to K; A–2 does not count here — `ranksAdjacent`). |
+| `runPotential` | Count of cards that belong to at least one same-suit adjacent-rank pair. Ace counts at **both** ends, matching the meld rules (ace fits run value 1 or 14 in `melds.cpp`): A–2 via the ordinary rank difference, A–K via the special case in `ranksAdjacent`. Only wrap-around (Q-K-A-2) is not adjacency. |
 
 Coverage is computed exactly (bitmask solver over the hand's legal
 3-/4-card groups, `bestCoverageImpl` in `core/melds.cpp`), with maal
 wilding allowed in groups except for the pure-run requirement.
+
+There is **no explicit held-maal bonus term**: a maal card's value enters
+only through coverage (it wilds in groups, so discarding it usually
+lowers `covered`/`pureCovered` and is avoided implicitly).
 
 The components are combined lexicographically, declaration progress first:
 
@@ -145,6 +157,38 @@ convention it should land with paired-match simulator data before/after
 (see "Measuring AI changes"), not on intuition. It is deliberately not
 applied yet.
 
+## Edge cases
+
+- **Stock reshuffle inside Monte-Carlo:** determinization recomputes the
+  unseen pool from the cloned view at decision time — every card not in
+  the seat's hand, the discard pile, or the face-up maal card. When the
+  real stock is reshuffled (discards + face-up card become the new
+  stock, no new maal), those cards leave the discard pile and therefore
+  re-enter the unseen pool automatically; nothing stale is treated as
+  known. Inside a playout, a reshuffle likewise only moves the clone's
+  own (public) discards and face-up card into its stock, exactly as the
+  real session would.
+- **Playout cap:** if a playout exceeds 600 iterations without a winner
+  it stops and scores as a loss for the deciding seat (the return value
+  is simply `roundWinner() == seat`). Truncated playouts therefore bias
+  win rates slightly pessimistically; the cap is a safety bound, not an
+  expected path.
+
+## Tuning knobs
+
+All of the AI's constants, in one place (`core/ai.cpp` unless noted):
+
+| Knob | Value | Effect |
+|---|---|---|
+| Score weights | pure ×10000, covered ×100, potential ×10 | Lexicographic hand ranking in `scoreHand` |
+| Discard tie-break | `scoreHand(rest) * 1000 - rank` | Prefer discarding the lower rank on ties (Default + candidates) |
+| Default pickup threshold | gain ≥ 20 | Minimum `scoreHand` gain to take the top discard instead of stock |
+| Deciding-seat playouts | 400 (`kMcPlayouts`, `core/rules.hpp`) | Simulations per candidate; client scales to `max(30, 400 × speed)` |
+| Discard candidates (MC) | top 6 by heuristic score | Which discards get simulated (currently moot — see discrepancy above) |
+| Playout pickup chance | 25% | Odds a playout draws from the discard pile when non-empty |
+| Playout declare chance | 75% | Odds a playout declares when a declaration is available |
+| Playout iteration cap | 600 | Safety bound; hitting it scores as a loss (above) |
+
 ## Hint button
 
 The in-game Hint (`hint` command, game_room.cpp) is answered by the
@@ -158,11 +202,15 @@ forbids consuming the policy RNG (the base implementation does not).
 
 ## Fairness invariants
 
-- Policies are handed the full `GameSession` in-process, but both
-  implementations only read their own seat's hand, the maal rank, the
-  discard pile (top card / count), and the pickup restriction.
-  Monte-Carlo additionally resamples hidden cards from the public-count
-  pool, so its decisions cannot depend on the true hidden assignment.
+- Policies are handed the full `GameSession` in-process — the
+  "own hand + public events only" rule is enforced **by convention and
+  code audit, not by types**. Both implementations only read their own
+  seat's hand, the maal rank, the discard pile (top card / count), are
+  told the pickup restriction, and peek at `seatCount` for bounds
+  checks. Monte-Carlo additionally resamples hidden cards from the
+  public-count pool, so its decisions cannot depend on the true hidden
+  assignment. A restricted view type that makes this structural is a
+  roadmap candidate (see `ROADMAP_FROM_10MAHRA.md`).
 - The room routes each seat's private events only to that seat; AI
   seats acting through the room change nothing about this.
 
@@ -173,11 +221,16 @@ AGENTS.md): paired matches with the candidate level on some seats and
 the incumbent on the rest over identical deals replayed with seating
 swapped, win rate with a 95% interval. At 35–50% win rates, 10,000
 matches give a standard error of ~0.5 points, so a 1-point gain needs
-tens of thousands of games. `./build/dashpatti_sim [matches] [seed]`
-runs AI-vs-AI invariant checks (currently Default-only in `sim_main`;
-the Simulator class itself takes a level and playout count). There are
-no dedicated AI-policy unit tests today — policy behavior is exercised
-indirectly through room tests and the simulator.
+tens of thousands of games. `./build/dashpatti_sim [matches] [seed]
+[levels] [playouts]` runs AI-vs-AI matches with invariant checks;
+`levels` takes one char per seat (`D`/`M`, e.g. `DMDM`), so paired runs
+are two invocations with complementary specs and the same seed (`DMDM`
+then `MDMD`) — compare the per-seat match-win totals. Dedicated policy
+tests live in `tests/test_ai.cpp` (part of the room test suite):
+golden `scoreHand` values for the tutorial's worked hands, ace
+adjacency at both ends, the pickup-card discard exclusion, Default
+determinism and hint side-effect freedom, and seeded Monte-Carlo
+determinism.
 
 ## Limitations worth knowing
 
@@ -192,3 +245,11 @@ indirectly through room tests and the simulator.
   heuristic.
 - Monte-Carlo discard selection is currently degenerate (see above)
   until the `winRateAfterDiscard` fix lands with measurements.
+- **No opponent modeling:** neither policy reads opponents' past
+  pickups or discards, discard history beyond the pile top, or declared
+  (shown) melds. Monte-Carlo playouts model opponents as random-legal
+  play, not as the Default heuristic or any learned tendency.
+- **No match context:** round wins so far, dealer, stakes/wallets and
+  points are never read — every round is played identically given the
+  same hand, maal rank and pile state. There is no endgame or
+  score-aware risk adjustment.

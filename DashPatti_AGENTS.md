@@ -135,7 +135,8 @@ Use a **private Xvfb display** (`scripts/rl_drive.sh` provides `rl_start`,
 ## Measuring AI changes
 
 Any change to the Default heuristic or the Monte-Carlo policy needs data, not
-intuition:
+intuition (the policies as implemented are documented in
+`DashPatti/docs/AI_RULES.md`):
 
 - Run `./build/dashpatti_sim 10000` for invariants, and add tests in
   `tests/test_ai.cpp` / `tests/test_game_core.cpp` for each new decision rule.

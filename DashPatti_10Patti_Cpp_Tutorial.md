@@ -471,8 +471,8 @@ place that moves coins: each match winner takes `stake` from each
   mouse and touch share one inverse-transformed pointer mapping.
 - **Scenes:** Home, Settings (stake, music, SFX, speed, language), Stats
   (lifetime stats + human coin wallet + last-20 match history, resettable),
-  How-to (rules explainer, both languages), Lobby (table size 2/3/4, AI level
-  per seat), Gameplay, Match-over.
+  How-to (rules explainer, both languages), Lobby (table size 2/3/4; AI level
+  is a Settings choice applied to all computer seats), Gameplay, Match-over.
 - **Gameplay screen:** your 10-card fan (rotation-aware hit testing in
   `card_view.cpp`), N−1 hidden opponent stacks with **counts**, the stock and
   discard piles (top discard tappable for pick-up), the face-up **maal card**
@@ -505,35 +505,39 @@ place that moves coins: each match winner takes `stake` from each
 
 ## 7. AI: Default and Monte-Carlo
 
-One interface, two implementations (`core/ai.cpp`); the level is chosen per
-AI seat in the Lobby and seats mix freely:
+One interface, two implementations in `core/ai.cpp`: `AiPolicy::chooseAction`
+returns an `AiAction` (Draw / Discard / Declare), built by
+`makeAi(AiLevel, seed, playouts)`. The level is a Settings choice
+(`settings.aiLevel`) applied to every computer seat; the in-process room
+carries it per seat (`SeatConfig`) so tests and the simulator can mix levels.
 
-```cpp
-struct AiPolicy { virtual Action chooseAction(const GameSession& view, int seat) = 0; };
-std::unique_ptr<AiPolicy> makeAi(AiLevel lvl);   // AiLevel::Default, AiLevel::MonteCarlo
-```
+- **Default** — deterministic heuristic. Hands are scored by declaration
+  progress (pure-run coverage, then overall meld coverage, then same-suit
+  adjacent-pair potential — ace counting at both ends); the policy declares
+  immediately when the validator finds a {4,3,3} plan, discards the card
+  whose removal leaves the best-scoring hand (never the card just picked up
+  from the discard pile), and picks up the top discard only when it clearly
+  raises the score (gain ≥ 20). There is no separate held-maal bonus —
+  maal value enters only through meld coverage.
+- **Monte-Carlo** — declares identically and immediately (declaration is
+  never simulated). The draw choice (stock vs top discard) is simulated:
+  clone the session, reshuffle the unseen cards (stock + other hands,
+  preserving public counts — the AI never peeks at the true assignment),
+  and play out with random-legal continuations to estimate each source's
+  round-win rate (`kMcPlayouts`, default 400 per decision in
+  `core/rules.hpp`, scaled by the speed setting in the client). The discard
+  choice is currently degenerate (all simulated win rates come out 0, so it
+  falls back to the top heuristic candidate) — see the AI doc.
 
-- **Default** — a fast heuristic: score the current hand by meld potential
-  (suit-run chains, four-card clusters, held maal), prefer a stock draw or a
-  discard pick-up by what it adds to the best potential partition, declare as
-  soon as the validator finds a {4,3,3} partition, otherwise discard the card
-  that least damages it.
-- **Monte-Carlo** — after drawing, clone the session with the unseen cards
-  (stock + discards + hidden hands, respecting the privacy invariant — the AI
-  never peeks) shuffled into the unknown positions; play N random-or-heuristic
-  playouts to round end for each candidate discard/declare decision and pick
-  the best expected outcome (win probability first, then shortest path to a
-  declaration). `kMcPlayouts` (default 400) is a constant in `rules.hpp`, and
-  the speed setting scales it down on slow devices.
-- **Fairness & determinism:** AI randomness is seeded per session; both
-  policies see only their own hand + public events, never other hands.
-- **Measuring AI changes:** any change to either policy needs paired-match
-  data from `dashpatti_sim` — the candidate level on one set of seats, the
-  other level on the rest, identical deals replayed with the seating swapped,
-  win rate reported with a 95% interval — before it can be called an
-  improvement. At ~35–50% win rates the standard error over 10,000 paired
-  matches is roughly 0.5 points, so a 1-point claim needs tens of thousands
-  of games.
+Both policies are seeded per seat and snapshot-safe; neither reads
+opponents' hands, match score, or stakes (see Limitations in the AI doc).
+
+Full rules, tuning constants, edge cases, fairness notes and the
+measurement protocol: [`DashPatti/docs/AI_RULES.md`](DashPatti/docs/AI_RULES.md).
+Policy tests live in `tests/test_ai.cpp`; any change to either policy needs
+paired-match data from `dashpatti_sim` (per-seat `D`/`M` spec, seating
+swapped, win rate with a 95% interval) before it can be called an
+improvement.
 
 ---
 
@@ -593,7 +597,7 @@ Intentionally minimal — the match format is locked:
 | Maal wild in any meld; ≥1 suit run must be maal-free | `core/melds.cpp` | Locked rule |
 | Meld shapes {4, 3, 3} + faltu | `core/melds.cpp` | Locked |
 | Table size 2/3/4 | Lobby selection | Yes |
-| AI level per seat | Lobby selection | Yes |
+| AI level (all computer seats) | Settings (`settings.aiLevel`); per-seat in the room for tests/sim | Yes |
 | MC playouts N = 400 | `core/rules.hpp` `kMcPlayouts` | Yes (tuning only) |
 | Music/SFX/speed/language | Settings UI | Yes |
 

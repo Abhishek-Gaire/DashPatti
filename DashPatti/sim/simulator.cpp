@@ -36,7 +36,9 @@ MatchResult Simulator::runMatch() {
 
     std::vector<std::unique_ptr<AiPolicy>> policies;
     for (int i = 0; i < seats_; ++i) {
-        policies.push_back(makeAi(level_, seed_ * 31ull + static_cast<uint64_t>(i) * 977ull + 7ull, playouts_));
+        policies.push_back(makeAi(levels_[static_cast<size_t>(i)],
+                                  seed_ * 31ull + static_cast<uint64_t>(i) * 977ull + 7ull,
+                                  playouts_));
     }
 
     MatchResult result;
