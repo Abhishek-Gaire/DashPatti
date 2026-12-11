@@ -802,8 +802,14 @@ void App::update(float dt) {
     android::setKeepScreenOn(scene_ == Scene::Gameplay);
 #endif
 
-    int pressed = GetKeyPressed();
-    if (pressed == KEY_ESCAPE) {
+    // Every key queued this frame: the legacy shortcuts and the focus
+    // navigation share the list (text fields read GetCharPressed instead).
+    std::vector<int> keys;
+    for (int k; (k = GetKeyPressed()) != 0;) keys.push_back(k);
+    auto anyKey = [&keys](int k) {
+        return std::find(keys.begin(), keys.end(), k) != keys.end();
+    };
+    if (anyKey(KEY_ESCAPE)) {
         resetSettingsModal_ = false;
         resetStatsModal_ = false;
         mpOpen_ = false;
@@ -812,12 +818,13 @@ void App::update(float dt) {
         float& sc = scene_ == Scene::HowTo ? howtoScroll_ : statsScroll_;
         float mx = scene_ == Scene::HowTo ? howtoMax_ : statsMax_;
         sc = std::clamp(sc - GetMouseWheelMove() * 64.0f, 0.0f, mx);
-        if (pressed == KEY_DOWN || pressed == KEY_PAGE_DOWN) {
+        if (anyKey(KEY_DOWN) || anyKey(KEY_PAGE_DOWN)) {
             sc = std::clamp(sc + 64.0f, 0.0f, mx);
-        } else if (pressed == KEY_UP || pressed == KEY_PAGE_UP) {
+        } else if (anyKey(KEY_UP) || anyKey(KEY_PAGE_UP)) {
             sc = std::clamp(sc - 64.0f, 0.0f, mx);
         }
     }
+    updateFocus(dt, keys);
 }
 
 void App::saveSettings() {
@@ -861,6 +868,20 @@ void App::draw() {
         case Scene::Gameplay: drawGameplay(); break;
         case Scene::MatchOver: drawMatchOver(); break;
         case Scene::Join: drawJoin(); break;
+    }
+
+    // Keyboard/gamepad focus ring: the focused item of this frame's hit map
+    // (10 Mahra #6).  Never registered as a hit itself.
+    if (focusActive_ && focusIndex_ >= 0 &&
+        focusIndex_ < static_cast<int>(hits_.items().size())) {
+        const px::Rect& r = hits_.items()[static_cast<std::size_t>(focusIndex_)].second;
+        const float pad = 3.0f;
+        px::roundedOutline(Rectangle{r.x - pad, r.y - pad, r.w + 2.0f * pad, r.h + 2.0f * pad},
+                           12.0f, 3.0f, px::goldHi());
+        px::roundedOutline(
+            Rectangle{r.x - pad - 3.0f, r.y - pad - 3.0f, r.w + 2.0f * pad + 6.0f,
+                      r.h + 2.0f * pad + 6.0f},
+            14.0f, 1.5f, Color{px::gold().r, px::gold().g, px::gold().b, 130});
     }
 
     // Toast (Settings/Stats feedback): pill at bottom centre, fading out.
@@ -1433,6 +1454,8 @@ void App::drawConfirmModal(const char* titleKey, const char* bodyKey, const char
     float sheetH = 30.0f + 34.0f + 8.0f + bodyH + 20.0f + 54.0f + 30.0f;
     float sheetY = (720.0f - sheetH) * 0.5f;
     DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{3, 10, 10, 184});
+    // The backdrop shares the cancel id: clicking outside dismisses the sheet.
+    hits_.add(cancelId, px::Rect{0, 0, 1280, 720});
     Rectangle sheet{sheetX, sheetY, sheetW, sheetH};
     gradientRounded(sheet, 20.0f, Color{18, 63, 61, 255}, Color{18, 63, 61, 255},
                     Color{10, 42, 43, 255});
@@ -2746,6 +2769,9 @@ void App::drawGameplay() {
 
     // ---- the declaration panel ---------------------------------------
     if (showDeclare_ && !state_.plans.empty()) {
+        // A backdrop so focus stays inside the sheet and an outside click
+        // closes it.
+        hits_.add("btn-declare-cancel", px::Rect{0, 0, 1280, 720});
         const MeldPlan& plan = state_.plans[static_cast<size_t>(declarePlan_)];
         px::panel(px::Rect{240, 200, 800, 330}, theme::panel(), theme::gold());
         px::label("game_declare", px::Rect{240, 215, 800, 34}, 28, theme::gold(),
@@ -2802,6 +2828,7 @@ void App::drawGameplay() {
     // ---- the leave modal ---------------------------------------------
     if (leaveModal_) {
         DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{0, 0, 0, 140});
+        hits_.add("btn-leave-no", px::Rect{0, 0, 1280, 720});
         px::panel(px::Rect{440, 280, 400, 180}, theme::panel(), theme::gold());
         px::label("game_leave_confirm", px::Rect{440, 300, 400, 30}, 24, theme::textMain(),
                      px::Align::Center);
@@ -3233,6 +3260,198 @@ void App::onCardClick(int index) {
     }
 }
 
+// ------------------------------------------------- keyboard/gamepad focus --
+
+// An item is focusable when it is a real control of the topmost layer: modal
+// backdrops (full-screen hits) are skipped, and so is everything drawn under
+// the last backdrop (the screen behind an open sheet).
+bool App::focusableAt(std::size_t index) const {
+    const auto& items = hits_.items();
+    if (index >= items.size()) return false;
+    const px::Rect& r = items[index].second;
+    if (r.w * r.h >= 1280.0f * 720.0f * 0.5f) return false;
+    for (std::size_t i = index + 1; i < items.size(); ++i) {
+        const px::Rect& o = items[i].second;
+        if (o.w * o.h >= 1280.0f * 720.0f * 0.5f) return false;
+    }
+    return true;
+}
+
+int App::firstFocusable() const {
+    const int n = static_cast<int>(hits_.items().size());
+    for (int i = 0; i < n; ++i)
+        if (focusableAt(static_cast<std::size_t>(i))) return i;
+    return -1;
+}
+
+// Spatial neighbour: among the items lying in the asked direction, the one
+// closest along it (with a small penalty for the sideways offset).
+int App::moveFocus(int from, const UiInput& in) const {
+    const auto& items = hits_.items();
+    if (from < 0 || from >= static_cast<int>(items.size())) return firstFocusable();
+    const px::Rect& cur = items[static_cast<std::size_t>(from)].second;
+    const float cx = cur.x + cur.w * 0.5f;
+    const float cy = cur.y + cur.h * 0.5f;
+    int best = -1;
+    float bestScore = 1e9f;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        if (i == from || !focusableAt(static_cast<std::size_t>(i))) continue;
+        const px::Rect& r = items[static_cast<std::size_t>(i)].second;
+        const float x = r.x + r.w * 0.5f;
+        const float y = r.y + r.h * 0.5f;
+        const float dx = x - cx;
+        const float dy = y - cy;
+        float primary = 0.0f, secondary = 0.0f;
+        if (in.right) {
+            if (dx <= 1.0f) continue;
+            primary = dx;
+            secondary = std::fabs(dy);
+        } else if (in.left) {
+            if (dx >= -1.0f) continue;
+            primary = -dx;
+            secondary = std::fabs(dy);
+        } else if (in.down) {
+            if (dy <= 1.0f) continue;
+            primary = dy;
+            secondary = std::fabs(dx);
+        } else if (in.up) {
+            if (dy >= -1.0f) continue;
+            primary = -dy;
+            secondary = std::fabs(dx);
+        } else {
+            continue;
+        }
+        const float score = primary + secondary * 0.75f;
+        if (score < bestScore) {
+            bestScore = score;
+            best = i;
+        }
+    }
+    return best >= 0 ? best : from;
+}
+
+// The hit list changes as buttons come and go (Draw disappears after a
+// draw, a scene swaps everything): keep the focus by id, not by index.
+bool App::resolveFocus() {
+    if (!focusActive_ || focusId_.empty()) return focusActive_;
+    const auto& items = hits_.items();
+    focusIndex_ = -1;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        if (items[static_cast<std::size_t>(i)].first == focusId_ &&
+            focusableAt(static_cast<std::size_t>(i))) {
+            focusIndex_ = i;
+            break;
+        }
+    }
+    if (focusIndex_ < 0) {
+        focusActive_ = false;
+        focusId_.clear();
+    }
+    return focusActive_;
+}
+
+bool App::navigateHits(const UiInput& in) {
+    const auto& items = hits_.items();
+    const int n = static_cast<int>(items.size());
+    resolveFocus();
+
+    if (in.anyDirection()) {
+        focusActive_ = true;
+        if (focusIndex_ < 0 || focusIndex_ >= n ||
+            !focusableAt(static_cast<std::size_t>(focusIndex_)))
+            focusIndex_ = firstFocusable();
+        else
+            focusIndex_ = moveFocus(focusIndex_, in);
+        focusId_ = (focusIndex_ >= 0 && focusIndex_ < n)
+                       ? items[static_cast<std::size_t>(focusIndex_)].first
+                       : std::string();
+    } else if (in.confirm && focusActive_ && focusIndex_ >= 0 && focusIndex_ < n) {
+        onClick(items[static_cast<std::size_t>(focusIndex_)].first);
+    }
+    return focusActive_;
+}
+
+// Gameplay: the hand is the primary focus.  Left/right (shoulders jump by
+// three) walk it and Enter discards the raised card; up moves into the action
+// buttons (draw/declare/hint/leave) and down returns to the hand.
+void App::gameplayFocus(const UiInput& in) {
+    if (focusActive_) {
+        if (in.down) {
+            focusActive_ = false;
+            focusIndex_ = -1;
+            focusId_.clear();
+            return;
+        }
+        if (resolveFocus()) {
+            navigateHits(in);
+            return;
+        }
+        // The focused button vanished (e.g. Draw after drawing): the same
+        // key press continues on the hand.
+    }
+    if (in.left || in.right || in.prev || in.next) {
+        const int n = static_cast<int>(state_.hand.size());
+        if (n > 0) {
+            const int step = in.prev ? -3 : in.next ? 3 : in.right ? 1 : -1;
+            const int cur = state_.selected < 0 ? (step > 0 ? -1 : n) : state_.selected;
+            state_.selected = std::max(0, std::min(n - 1, cur + step));
+        }
+        return;
+    }
+    if (in.up) {
+        focusActive_ = true;
+        focusIndex_ = firstFocusable();
+        focusId_ = focusIndex_ >= 0 ? hits_.items()[static_cast<std::size_t>(focusIndex_)].first
+                                   : std::string();
+        return;
+    }
+    if (in.confirm) {
+        if (state_.selected >= 0)
+            onCardClick(state_.selected);  // a second confirm on the raised card discards
+        else if (state_.mustDraw())
+            onClick("btn-draw");
+    }
+}
+
+void App::updateFocus(float dt, const std::vector<int>& keys) {
+    const UiInput in = input_.poll(dt, keys);
+    // The mouse keeps working exactly as before: a click hides the ring.
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) focusActive_ = false;
+    if (scene_ != focusScene_) {
+        focusScene_ = scene_;
+        focusActive_ = false;
+        focusIndex_ = -1;
+        focusId_.clear();
+    }
+
+    // A focused text field owns the keys; cancel just blurs it.
+    if ((scene_ == Scene::Join && joinFocus_) || (scene_ == Scene::Settings && nameFocus_)) {
+        if (in.cancel) {
+            if (scene_ == Scene::Join)
+                joinFocus_ = false;
+            else
+                commitName();
+        }
+        return;
+    }
+
+    if (in.cancel) {
+        focusActive_ = false;
+        focusIndex_ = -1;
+        focusId_.clear();
+        return;
+    }
+
+    // Scroll views keep their up/down scrolling.
+    if (scene_ == Scene::HowTo || scene_ == Scene::Stats) return;
+
+    if (scene_ == Scene::Gameplay && !showDeclare_ && !leaveModal_) {
+        gameplayFocus(in);
+        return;
+    }
+    navigateHits(in);
+}
+
 void App::onClick(const std::string& id) {
     // Clicking away from the Join address field drops its focus (the IME
     // keyboard follows via the wantKeyboard sync in update()).
@@ -3290,6 +3509,7 @@ void App::onClick(const std::string& id) {
     // ---- multiplayer entry points -------------------------------------------
     if (id == "btn-multi") { mpOpen_ = true; return; }
     if (id == "btn-mp-back") { mpOpen_ = false; return; }
+    if (id == "resume-backdrop") { resumeOpen_ = false; return; }
     if (id == "btn-resume-continue") { resumeGame(); return; }
     if (id == "btn-resume-new") {
         resumePending_ = false;
@@ -3584,6 +3804,8 @@ void App::onClick(const std::string& id) {
 // found at startup (10 Mahra #15).
 void App::drawResumeModal() {
     DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{0, 0, 0, 140});
+    // Clicking outside the sheet dismisses it (the prompt returns on PLAY).
+    hits_.add("resume-backdrop", px::Rect{0, 0, 1280, 720});
     px::panel(px::Rect{440, 280, 400, 180}, theme::panel(), theme::gold());
     px::label("resume_title", px::Rect{440, 300, 400, 30}, 24, theme::textMain(),
               px::Align::Center);

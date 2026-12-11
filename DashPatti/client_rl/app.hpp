@@ -10,6 +10,7 @@
 
 #include "anim.hpp"
 #include "client_state.hpp"
+#include "input.hpp"
 #include "core/card.hpp"
 #include "net/discovery.hpp"
 #include "net/event.hpp"
@@ -57,6 +58,15 @@ private:
     void drawOverlay(const std::string& id, const std::string& titleKey, float w, float h);
 
     void onClick(const std::string& id);
+    // Keyboard/gamepad focus (10 Mahra #6): walks the last drawn hit map.
+    void updateFocus(float dt, const std::vector<int>& keys);
+    int moveFocus(int from, const UiInput& in) const;
+    int firstFocusable() const;
+    bool focusableAt(std::size_t index) const;
+    bool navigateHits(const UiInput& in);  // move/activate the focused hit
+                                          // (false once the focus is lost)
+    bool resolveFocus();                  // re-find focusId_ in the hit map
+    void gameplayFocus(const UiInput& in);
     void onCardClick(int index);
     void discardCard(int index);
     void startMatch();
@@ -157,6 +167,13 @@ private:
     uint64_t seed_ = 0;
 
     px::HitMap hits_;
+
+    // Keyboard/gamepad focus over the hit map.
+    InputTracker input_;
+    bool focusActive_ = false;  // ring shown (last input was keyboard/gamepad)
+    int focusIndex_ = -1;       // index into the last drawn hit map
+    std::string focusId_;       // the focused hit id (survives list changes)
+    Scene focusScene_ = Scene::Home;
 
     // dragging a hand card onto the table discards it
     bool dragActive_ = false;

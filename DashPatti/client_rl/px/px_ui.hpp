@@ -25,6 +25,8 @@ class HitMap {
 public:
     void clear() { items_.clear(); }
     void add(const std::string& id, Rect r) { items_.emplace_back(id, r); }
+    // The registered items in draw order (focus navigation walks them).
+    const std::vector<std::pair<std::string, Rect>>& items() const { return items_; }
     // The topmost (last drawn) id under the pointer, empty when none.
     std::string hit(Vector2 p) const {
         for (size_t i = items_.size(); i > 0; --i) {
