@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -44,6 +45,7 @@ struct LobbySnap {
     std::vector<int> wallets;   // per seat: reported wallet, -1 = unknown
     std::vector<std::string> names;  // per seat: display name, "" = none
     bool started = false;       // a match is running in the room
+    int spectators = 0;         // connected seat -1 watchers (table full)
     std::string ip;
     int tcpPort = 8081;
     bool tcpFailed = false;
@@ -127,7 +129,8 @@ private:
     std::deque<TransportEvent> inQueue_;
 
     // Worker-owned seat assignment state.
-    std::map<PeerId, int> peerSeat_;
+    std::map<PeerId, int> peerSeat_;  // seat -1 = spectator (no seatPeer_ entry)
+    std::set<PeerId> spectators_;
     std::map<int, PeerId> seatPeer_;
     std::map<PeerId, std::chrono::steady_clock::time_point> lastSeen_;
     std::vector<int> occupied_;
@@ -226,6 +229,7 @@ inline void HostLink::stop() {
     tcp_.reset();
     peerSeat_.clear();
     seatPeer_.clear();
+    spectators_.clear();
     lastSeen_.clear();
     started_ = false;
     std::lock_guard<std::mutex> lock(startMutex_);
@@ -257,6 +261,7 @@ inline void HostLink::publishSnap() {
     snap_.wallets = wallets_;
     snap_.names = names_;
     snap_.started = started_;
+    snap_.spectators = static_cast<int>(spectators_.size());
     snap_.ip = ip_;
     snap_.tcpPort = tcpPort_;
     snap_.tcpFailed = tcpFailed_;
@@ -281,6 +286,7 @@ inline void HostLink::sendToSeat(int seat, const std::string& msg) {
 inline void HostLink::broadcastSeats() {
     const std::string msg = seatsMessage(occupied_, seatCount_, started_, names_);
     for (const auto& kv : seatPeer_) sendToPeer(kv.second, msg);
+    for (PeerId peer : spectators_) sendToPeer(peer, msg);
     publishSnap();
 }
 
@@ -296,27 +302,33 @@ inline void HostLink::assignSeat(PeerId peer) {
         broadcastSeats();
         return;
     }
-    // Table full: tell the peer, then drop it (welcome flushes best-effort
-    // inside TcpTransport::send / the BT sink before the close).
+    // Table full: seat the peer as a spectator (10 Mahra #8).  It stays
+    // connected, receives the seats broadcasts, a card-less catch-up
+    // snapshot when the match is already running, and every public event
+    // through the room's broadcast hook (see doStartMatch).  Its commands
+    // are dropped in handleTransport.
+    peerSeat_[peer] = -1;
+    spectators_.insert(peer);
     sendToPeer(peer, welcomeMessage(-1, seatCount_, stake_, 0, names_));
-    if (tcp_ && peer < 2000000) tcp_->close(peer);
-#ifdef PLATFORM_ANDROID
-    else if (relay_) relay_->close(peer);
-#endif
+    if (started_) sendToPeer(peer, snapshotMessage(room_.session(), -1));
+    broadcastSeats();
 }
 
 inline void HostLink::freeSeat(PeerId peer) {
     lastSeen_.erase(peer);
+    spectators_.erase(peer);
     const auto it = peerSeat_.find(peer);
     if (it == peerSeat_.end()) return;
     const int seat = it->second;
     peerSeat_.erase(it);
-    seatPeer_.erase(seat);
-    if (seat >= 0 && seat < static_cast<int>(occupied_.size()))
-        occupied_[static_cast<size_t>(seat)] = 0;
-    if (seat >= 0 && seat < static_cast<int>(names_.size()))
-        names_[static_cast<size_t>(seat)].clear();
-    if (started_) room_.setSeatHuman(seat, false);  // AI takes over the seat
+    if (seat >= 0) {
+        seatPeer_.erase(seat);
+        if (seat < static_cast<int>(occupied_.size()))
+            occupied_[static_cast<size_t>(seat)] = 0;
+        if (seat < static_cast<int>(names_.size()))
+            names_[static_cast<size_t>(seat)].clear();
+        if (started_) room_.setSeatHuman(seat, false);  // AI takes over the seat
+    }
     broadcastSeats();
 }
 
@@ -340,6 +352,9 @@ inline void HostLink::handleTransport(const TransportEvent& ev) {
     const auto seatIt = peerSeat_.find(ev.peer);
     if (seatIt == peerSeat_.end()) return;
     const int seat = seatIt->second;
+    // Spectators watch only: ping (above) is answered, everything else -
+    // hello wallet/name and every command - is dropped here.
+    if (seat < 0) return;
     if (type == "hello") {
         const json::Value root = json::parse(ev.text);
         const int coins = root.get("coins").asInt(-1);
@@ -394,6 +409,13 @@ inline void HostLink::doStartMatch(uint64_t seed, int aiLevel, int hostWallet) {
             sendToSeat(s, eventMessage(ev));
         });
     }
+    // Spectators receive only the room's public broadcast stream (public
+    // events verbatim, deal/card_drawn stripped of cards - see GameRoom).
+    room_.setBroadcastHandler([this](const Event& ev) {
+        if (spectators_.empty()) return;
+        const std::string msg = eventMessage(ev);
+        for (PeerId peer : spectators_) sendToPeer(peer, msg);
+    });
     started_ = true;
     Command cmd;
     cmd.type = "start_match";

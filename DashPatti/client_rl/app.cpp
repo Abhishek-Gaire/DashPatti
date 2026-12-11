@@ -2424,6 +2424,12 @@ void App::drawLobbyHost() {
     const float seatsH = 44.0f + rows * 42.0f;
     panelAt(y, seatsH);
     px::label("players", px::Rect{panelX + padX, y + 10.0f, 300, 24}, 16, dim);
+    if (snap.spectators > 0) {
+        const std::string spec =
+            i18n::t("spectating") + " \xc2\xb7 " + numberText(snap.spectators);
+        px::rawLabel(spec, px::Rect{panelX + panelW - padX - 300.0f, y + 10.0f, 300, 24}, 16,
+                     dim, px::Align::Right);
+    }
     for (int s = 0; s < rows; ++s) {
         const float ry = y + 44.0f + s * 42.0f;
         const bool occupied = s < static_cast<int>(snap.occupied.size()) &&
@@ -2514,10 +2520,15 @@ void App::drawLobbyJoin() {
 #else
                                   : false;
 #endif
+    float msgY = y + seatsH + 22.0f;
+    if (state_.spectating()) {
+        px::label("spectating", px::Rect{320, msgY, 640, 26}, 18, goldHi, px::Align::Center);
+        msgY += 28.0f;
+    }
     px::label(connected ? "lobbyWaitingHost" : "reconnecting",
-              px::Rect{320, y + seatsH + 22.0f, 640, 26}, 18,
+              px::Rect{320, msgY, 640, 26}, 18,
               connected ? dim : theme::red(), px::Align::Center);
-    px::button(hits_, "btn-leave-lobby", px::Rect{440, y + seatsH + 64.0f, 400, 52},
+    px::button(hits_, "btn-leave-lobby", px::Rect{440, msgY + 42.0f, 400, 52},
                "game_leave", true, 20);
 }
 
@@ -2690,7 +2701,10 @@ void App::drawJoin() {
 void App::drawGameplay() {
     // ---- the mockup table --------------------------------------------
     px::GameplayView view;
-    const int mine = state_.localSeat;
+    const bool spectating = state_.spectating();
+    // Rotation anchor: a spectator (seat -1) has no seat of their own, so
+    // seat 0 sits at the bottom and every plate is read from counts.
+    const int mine = spectating ? 0 : state_.localSeat;
     const int seatTotal = std::max(1, state_.seatCount);
     auto mineAt = [&](const std::vector<int>& v) {
         return (mine >= 0 && mine < static_cast<int>(v.size()))
@@ -2699,9 +2713,9 @@ void App::drawGameplay() {
     };
     view.roundNo = state_.roundNo;
     view.roundsTotal = kRoundsPerMatch;
-    view.wins = mineAt(state_.roundWins);
+    view.wins = spectating ? 0 : mineAt(state_.roundWins);
     view.stake = state_.stake;
-    view.coins = mineAt(state_.coins);
+    view.coins = spectating ? stats_.coins : mineAt(state_.coins);
     view.seatCount = state_.seatCount;
 
     // View slots rotate so the local seat is always at the bottom (slot 0);
@@ -2713,12 +2727,15 @@ void App::drawGameplay() {
         const bool named = seat < static_cast<int>(seatNames_.size()) &&
                            !seatNames_[static_cast<size_t>(seat)].empty();
         s.name = named ? seatNames_[static_cast<size_t>(seat)]
-                       : (slot == 0 ? i18n::t("seat_you") : i18n::t(kSeatKeys[seat & 3]));
+                       : (slot == 0 && !spectating   ? i18n::t("seat_you")
+                          : spectating && seat == 0 ? i18n::t("seat_south_plain")
+                                                    : i18n::t(kSeatKeys[seat & 3]));
         s.initial = kAvatars[seat & 3];
-        s.cards = slot == 0 ? static_cast<int>(state_.hand.size())
-                            : (seat < static_cast<int>(state_.counts.size())
-                                   ? state_.counts[static_cast<size_t>(seat)]
-                                   : 0);
+        s.cards = (slot == 0 && !spectating)
+                      ? static_cast<int>(state_.hand.size())
+                      : (seat < static_cast<int>(state_.counts.size())
+                             ? state_.counts[static_cast<size_t>(seat)]
+                             : 0);
         s.roundWins = seat < static_cast<int>(state_.roundWins.size())
                           ? state_.roundWins[static_cast<size_t>(seat)]
                           : 0;
@@ -2732,16 +2749,20 @@ void App::drawGameplay() {
     view.faceUp = state_.faceUp ? &*state_.faceUp : nullptr;
     view.discard = &state_.discardPile;
     view.yourTurn = state_.ourTurn();
+    view.spectating = spectating;
     view.turnRemaining =
         (state_.ourTurn() &&
          (state_.phase == Phase::AwaitDraw || state_.phase == Phase::AwaitDiscard))
             ? std::max(0.0f, kHumanTurnTimeout - state_.turnElapsed)
             : -1.0f;
-    view.canDeclare = state_.canDeclare && state_.phase == Phase::AwaitDiscard;
-    view.canDraw = state_.phase == Phase::AwaitDraw;
-    view.canPickDiscard = state_.phase == Phase::AwaitDraw && !state_.discardPile.empty();
-    view.showDeclareHint = state_.canDeclare;
-    view.canHint = state_.ourTurn() && state_.phase == Phase::AwaitDiscard;
+    // A spectator's phase never reaches Await*, but keep the action flags
+    // (and their click hits) explicitly off regardless.
+    view.canDeclare = !spectating && state_.canDeclare && state_.phase == Phase::AwaitDiscard;
+    view.canDraw = !spectating && state_.phase == Phase::AwaitDraw;
+    view.canPickDiscard =
+        !spectating && state_.phase == Phase::AwaitDraw && !state_.discardPile.empty();
+    view.showDeclareHint = state_.canDeclare && !spectating;
+    view.canHint = !spectating && state_.ourTurn() && state_.phase == Phase::AwaitDiscard;
     view.hintCard = state_.hintIndex;
     view.message = state_.message;
     if (dragActive_) {
@@ -2859,7 +2880,7 @@ void App::drawMatchOver() {
     const int mine = state_.localSeat;
     int wallet = (mine >= 0 && mine < static_cast<int>(state_.coins.size()))
                      ? state_.coins[static_cast<size_t>(mine)]
-                     : 0;
+                     : stats_.coins;  // spectator: own wallet, untouched by the match
     px::labelThen("game_coins", ": " + numberText(wallet), px::Rect{270, 340, 740, 36}, 28,
                   theme::gold(), px::Align::Center);
     px::labelThen("game_points", ": " + numberText(stats_.wins), px::Rect{270, 385, 740, 36},
@@ -2923,9 +2944,11 @@ void App::onRoomEvent(const Event& ev) {
     }
     if (ev.type == "match_over") {
         scene_ = Scene::MatchOver;
-        matchOverPending_ = true;  // the record is written on the coins event
+        // A spectator never receives a coins event and must not leave a
+        // pending record behind for a later match.
+        matchOverPending_ = me >= 0;  // the record is written on the coins event
     }
-    if (ev.type == "coins") {
+    if (ev.type == "coins" && me >= 0) {
         // `number` is this seat's final wallet (per-seat coins events).
         stats_.coins = ev.number;
         statsStore_.save(stats_);
@@ -2979,6 +3002,7 @@ void App::onRoomEvent(const Event& ev) {
 }
 
 void App::sendCommand(const Command& cmd) {
+    if (state_.spectating()) return;  // spectators send no commands, ever
     switch (mode_) {
         case NetMode::Local: transport_.send(cmd); break;
         case NetMode::Host:
@@ -3088,12 +3112,10 @@ void App::handleJoinPayload(const std::string& text) {
     if (type == "welcome") {
         const json::Value root = json::parse(text);
         const int seat = root.get("seat").asInt(-1);
-        if (seat < 0) {
-            showToast(i18n::t("tableFull"));
-            disconnectJoin();
-            scene_ = Scene::Join;
-            return;
-        }
+        // Seat -1 is a spectator (10 Mahra #8): the table was full, so this
+        // client watches instead of playing.  Everything below already
+        // tolerates localSeat < 0 (no wallet seeding, no hand, no turn);
+        // Lobby shows "Spectating" and Gameplay renders counts only.
         remoteSeatCount_ = root.get("seatCount").asInt(state_.seatCount);
         state_.reset();
         state_.localSeat = seat;

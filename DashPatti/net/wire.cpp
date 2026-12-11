@@ -207,10 +207,15 @@ json::Value snapshotValue(const GameSession& session, int seat) {
     o["roundWinner"] = json::Value::makeNumber(session.roundWinner());
     o["roundOver"] = json::Value::makeBool(session.roundWinner() >= 0 && !session.matchOver());
     o["matchOver"] = json::Value::makeBool(session.matchOver());
-    o["myCoins"] = json::Value::makeNumber(session.player(seat).coins);
+    // Seat -1 is a spectator: no wallet, and above all an empty hand -
+    // a spectator's snapshot must never carry a seat's cards.
+    const bool seated = seat >= 0 && seat < n;
+    o["myCoins"] = json::Value::makeNumber(seated ? session.player(seat).coins : 0);
 
     json::Array hand;
-    for (const Card& c : session.hand(seat)) hand.push_back(cardValue(c.rank, c.suit));
+    if (seated) {
+        for (const Card& c : session.hand(seat)) hand.push_back(cardValue(c.rank, c.suit));
+    }
     o["hand"] = json::Value::makeArray(hand);
 
     json::Array counts;

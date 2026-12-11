@@ -79,7 +79,10 @@ void ClientState::apply(const Event& ev) {
     }
     if (ev.type == "deal") {
         hand.clear();
-        for (const CardInfo& c : ev.cards) hand.push_back(Card{c.rank, c.suit});
+        // A spectator never stores cards, even if a host sent some.
+        if (localSeat >= 0) {
+            for (const CardInfo& c : ev.cards) hand.push_back(Card{c.rank, c.suit});
+        }
         counts = ev.counts;
         roundNo = ev.number > 0 ? ev.number : roundNo;
         stockCount = ev.number2 > 0 ? ev.number2 : stockCount;
@@ -105,7 +108,7 @@ void ClientState::apply(const Event& ev) {
             turnElapsed = 0.0f;
             hintIndex = -1;
         }
-        if (currentSeat == localSeat) {
+        if (ourTurn()) {
             phase = (static_cast<int>(hand.size()) == kCardsPerHand) ? Phase::AwaitDraw : Phase::AwaitDiscard;
         } else {
             phase = Phase::Idle;
@@ -220,7 +223,11 @@ void ClientState::applySnapshot(const std::string& text) {
     roundWinner = root.get("roundWinner").asInt(-1);
 
     hand.clear();
-    for (const json::Value& c : root.get("hand").asArray()) hand.push_back(cardOf(c));
+    // Spectator snapshots carry an empty hand from our host; enforce it
+    // here too so a spectator can never hold cards.
+    if (localSeat >= 0) {
+        for (const json::Value& c : root.get("hand").asArray()) hand.push_back(cardOf(c));
+    }
     counts.clear();
     for (const json::Value& c : root.get("counts").asArray()) counts.push_back(c.asInt(0));
     // The snapshot lists the pile oldest first; the mirror keeps newest first.
@@ -241,7 +248,7 @@ void ClientState::applySnapshot(const std::string& text) {
         phase = Phase::MatchOver;
     } else if (root.get("roundOver").asBool(false)) {
         phase = Phase::AwaitRoundNext;
-    } else if (currentSeat == localSeat) {
+    } else if (ourTurn()) {
         phase = (static_cast<int>(hand.size()) == kCardsPerHand) ? Phase::AwaitDraw
                                                                   : Phase::AwaitDiscard;
     } else {

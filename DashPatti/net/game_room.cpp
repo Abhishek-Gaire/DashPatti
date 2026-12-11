@@ -69,6 +69,11 @@ void GameRoom::deliver() {
 
 void GameRoom::emitAll(const Event& ev) {
     for (int s = 0; s < static_cast<int>(handlers_.size()); ++s) emit(ev, s);
+    broadcast(ev);
+}
+
+void GameRoom::broadcast(const Event& ev) {
+    if (broadcastHandler_) broadcastHandler_(ev);
 }
 
 void GameRoom::pump() {
@@ -111,6 +116,13 @@ void GameRoom::maybeSaveSnapshot() {
 
 void GameRoom::handle(const Command& cmd) {
     if (verbose_) printf("CMD %s\n", cmd.type.c_str());
+    // Spectators (seat -1) and any other out-of-range seat may not act:
+    // drop the command before it can touch a session hand.  The host link
+    // already refuses spectator commands; the room is the last line.
+    {
+        const int seatLimit = seats_.empty() ? 1 : static_cast<int>(seats_.size());
+        if (cmd.seat < 0 || cmd.seat >= seatLimit) return;
+    }
     // Mutating commands (including the AI actions routed through
     // applyAiAction) dirty the snapshot state.
     if (cmd.type == "draw" || cmd.type == "discard" || cmd.type == "declare" ||
@@ -176,6 +188,11 @@ void GameRoom::handle(const Command& cmd) {
             ev.cards.push_back(CardInfo{c.rank, c.suit, c.rank == session_.maalRank()});
         }
         emit(ev, cmd.seat);
+        // Spectators see the draw's public facts (counts, stock, source)
+        // but never the drawn card itself.
+        Event pub = ev;
+        pub.cards.clear();
+        broadcast(pub);
         if (session_.reshuffledThisDraw()) {
             Event rs;
             rs.type = "stock_reshuffled";
@@ -368,6 +385,9 @@ void GameRoom::startRound() {
         }
         emit(ev, s);
     }
+    // Spectators get the same deal with no cards at all (base never
+    // carries any): counts/stock/round only.
+    broadcast(base);
 
     Event mu;
     mu.type = "maal_set";

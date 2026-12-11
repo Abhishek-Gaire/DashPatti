@@ -39,6 +39,7 @@ struct GameplayView {
     const std::vector<Card>* discard = nullptr;
 
     bool yourTurn = false;
+    bool spectating = false;  // seat -1: prompt reads "Spectating"
     bool canDeclare = false;
     bool canDraw = false;
     bool canPickDiscard = false;

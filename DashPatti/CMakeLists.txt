@@ -61,7 +61,8 @@ if(DASHPATTI_BUILD_TESTS)
     target_link_libraries(dashpatti_melds_tests PRIVATE dashpatti_core)
     add_test(NAME melds COMMAND dashpatti_melds_tests)
 
-    add_executable(dashpatti_room_tests tests/test_main.cpp tests/test_room.cpp tests/test_i18n.cpp)
+    add_executable(dashpatti_room_tests tests/test_main.cpp tests/test_room.cpp tests/test_i18n.cpp
+        client_rl/client_state.cpp)
     target_include_directories(dashpatti_room_tests PRIVATE third_party .)
     target_link_libraries(dashpatti_room_tests PRIVATE dashpatti_net)
     add_test(NAME room COMMAND dashpatti_room_tests)

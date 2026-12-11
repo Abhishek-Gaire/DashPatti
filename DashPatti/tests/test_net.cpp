@@ -18,6 +18,7 @@ struct Joiner {
     int welcomeSeat = -2;
     std::vector<std::string> names;  // last names[] broadcast by the host
     std::vector<Event> events;
+    std::string snapshotJson;  // last catch-up "state" snapshot object
 
     explicit Joiner(int port) : link("127.0.0.1", port) {}
 
@@ -29,6 +30,9 @@ struct Joiner {
                 if (messageType(te.text) == "welcome") {
                     const json::Value root = json::parse(te.text);
                     welcomeSeat = root.get("seat").asInt(-99);
+                }
+                if (messageType(te.text) == "state") {
+                    parseSnapshotMessage(te.text, snapshotJson);
                 }
                 if (messageType(te.text) == "seats") {
                     names.clear();
@@ -190,4 +194,111 @@ TEST_CASE("net: hello, welcome and seats carry player names") {
     CHECK(s.get("occupied").asArray().size() == 4);
     REQUIRE(s.get("names").asArray().size() == 4);
     CHECK(s.get("names").asArray()[3].asString() == "");
+}
+
+TEST_CASE("net: a peer beyond the table spectates instead of being dropped") {
+    HostLink host;
+    REQUIRE(host.start(2, 200, 30, 1.0f, false, 1000, true, 0, false, "Hosty"));
+    const int port = host.snapshot().tcpPort;
+    REQUIRE(port > 0);
+
+    Joiner player(port);
+    player.link.start();
+    for (int i = 0; i < 500 && player.welcomeSeat == -2; ++i) {
+        player.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(player.welcomeSeat == 1);
+
+    // The table is full (host + player): the next peer is seated -1 and
+    // kept connected as a spectator.
+    Joiner watcher(port);
+    watcher.link.start();
+    for (int i = 0; i < 500 && watcher.welcomeSeat == -2; ++i) {
+        watcher.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(watcher.welcomeSeat == -1);
+    CHECK(watcher.link.connected());
+    for (int i = 0; i < 200 && host.snapshot().spectators != 1; ++i)
+        std::this_thread::sleep_for(10ms);
+    CHECK(host.snapshot().spectators == 1);
+    CHECK(host.snapshot().occupied[1] == 1);  // the real player's seat is untouched
+
+    host.startMatch(4242, 0, 1000);
+    for (int i = 0; i < 500 && !(watcher.find("deal") && watcher.find("match_start")); ++i) {
+        watcher.pump();
+        player.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    REQUIRE(watcher.find("deal") != nullptr);
+    CHECK(watcher.find("deal")->cards.empty());  // counts only, never a hand
+    CHECK(watcher.find("deal")->counts.size() == 2);
+    CHECK(player.find("deal") != nullptr);
+    CHECK(player.find("deal")->cards.size() == 10);  // the seated player still gets theirs
+    CHECK(watcher.find("maal_set") != nullptr);
+    CHECK(watcher.find("turn_start") != nullptr);
+
+    // The host seat plays a turn; the spectator watches the public events.
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    Command discard;
+    discard.type = "discard";
+    discard.seat = 0;
+    discard.cardIndex = 0;
+    host.submit(draw);
+    host.submit(discard);
+    for (int i = 0; i < 500 && !watcher.findLast("card_discarded"); ++i) {
+        watcher.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    const Event* seenDrawn = watcher.findLast("card_drawn");
+    REQUIRE(seenDrawn != nullptr);
+    CHECK(seenDrawn->seat == 0);
+    CHECK(seenDrawn->cards.empty());
+
+    // A spectator's commands are dropped: it can neither play nor error.
+    Command cheat;
+    cheat.type = "draw";
+    cheat.seat = 0;
+    watcher.link.sendCommand(cheat);
+    watcher.link.sendCommand(discard);
+    for (int i = 0; i < 100; ++i) {
+        watcher.pump();
+        player.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    for (const Event& e : watcher.events) {
+        CHECK(e.type != "hint");
+        CHECK(e.type != "coins");
+        CHECK(e.type != "error");
+        if (e.type == "deal" || e.type == "card_drawn") CHECK(e.cards.empty());
+    }
+
+    // A spectator joining mid-match gets a catch-up snapshot with no hand.
+    Joiner late(port);
+    late.link.start();
+    for (int i = 0; i < 500 && (late.welcomeSeat == -2 || late.snapshotJson.empty()); ++i) {
+        late.pump();
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(late.welcomeSeat == -1);
+    REQUIRE(!late.snapshotJson.empty());
+    const json::Value snap = json::parse(late.snapshotJson);
+    CHECK(snap.get("hand").asArray().empty());
+    CHECK(snap.get("counts").asArray().size() == 2);
+    for (int i = 0; i < 200 && host.snapshot().spectators != 2; ++i)
+        std::this_thread::sleep_for(10ms);
+    CHECK(host.snapshot().spectators == 2);
+
+    // Disconnecting spectators frees no seat and disturbs no player.
+    watcher.link.stop();
+    late.link.stop();
+    for (int i = 0; i < 300 && host.snapshot().spectators != 0; ++i)
+        std::this_thread::sleep_for(10ms);
+    CHECK(host.snapshot().spectators == 0);
+    CHECK(host.snapshot().occupied[1] == 1);
+    player.link.stop();
+    host.stop();
 }

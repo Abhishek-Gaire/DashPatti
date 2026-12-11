@@ -61,7 +61,10 @@ struct ClientState {
     void applySnapshot(const std::string& json);
     void tick(float dt);
 
-    bool ourTurn() const { return currentSeat == localSeat; }
+    // Seat -1: a spectator (10 Mahra #8) - watches the public table, holds
+    // no cards, and can never be the current seat.
+    bool spectating() const { return localSeat < 0; }
+    bool ourTurn() const { return localSeat >= 0 && currentSeat == localSeat; }
     bool mustDraw() const { return phase == Phase::AwaitDraw; }
     bool mustDiscard() const { return phase == Phase::AwaitDiscard; }
     void refreshDeclaration();

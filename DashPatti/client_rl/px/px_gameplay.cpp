@@ -261,7 +261,8 @@ void drawHand(const GameplayView& v) {
 
 // ------------------------------------------------------------ prompt ---
 void prompt(const GameplayView& v) {
-    std::string key = v.yourTurn ? "game_your_turn" : "game_waiting";
+    std::string key = v.spectating ? "spectating"
+                                     : (v.yourTurn ? "game_your_turn" : "game_waiting");
     float w = keyW(key, 18);
     float x = 640.0f - w * 0.5f;
     keyText(key, x + 1.0f, 198.0f, 18, Color{0, 0, 0, 160});

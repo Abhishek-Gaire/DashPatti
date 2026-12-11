@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "client_rl/client_state.hpp"
 #include "net/game_room.hpp"
 #include "net/settings_store.hpp"
 #include "net/snapshot_store.hpp"
@@ -560,4 +561,150 @@ TEST_CASE("room: the hint is private and only on your discard turn") {
     room.pump();
     CHECK(r1.find("hint") == nullptr);
     REQUIRE(r1.find("error") != nullptr);
+}
+
+TEST_CASE("room: the broadcast hook only carries public, card-free events") {
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    Recorder r0, r1;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [&](const Event& ev) { r1(ev); });
+    std::vector<Event> pub;  // what a spectator would receive
+    room.setBroadcastHandler([&](const Event& ev) { pub.push_back(ev); });
+    submitStartMatch(room);
+    REQUIRE(room.session().currentSeat() == 0);
+
+    const auto findPub = [&pub](const std::string& type) {
+        for (const Event& e : pub)
+            if (e.type == type) return &e;
+        return static_cast<const Event*>(nullptr);
+    };
+    // The deal reaches spectators as counts only; the owner gets its cards.
+    REQUIRE(findPub("deal") != nullptr);
+    CHECK(findPub("deal")->cards.empty());
+    CHECK(findPub("deal")->counts == std::vector<int>({10, 10}));
+    REQUIRE(r0.find("deal") != nullptr);
+    CHECK(r0.find("deal")->cards.size() == 10);
+    CHECK(findPub("match_start") != nullptr);
+    CHECK(findPub("maal_set") != nullptr);
+    CHECK(findPub("turn_start") != nullptr);
+
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    room.submit(draw);
+    room.pump();
+    REQUIRE(findPub("card_drawn") != nullptr);
+    CHECK(findPub("card_drawn")->cards.empty());  // the drawn card stays private
+    CHECK(findPub("card_drawn")->counts[0] == 11);
+
+    // The hint is private: seat 0 gets it, the broadcast stream never does.
+    Command hint;
+    hint.type = "hint";
+    hint.seat = 0;
+    room.submit(hint);
+    room.pump();
+    CHECK(r0.find("hint") != nullptr);
+    CHECK(findPub("hint") == nullptr);
+
+    // A rejected command errors only its own seat, never the broadcast.
+    room.submit(draw);
+    room.pump();
+    CHECK(findPub("error") == nullptr);
+
+    Command discard;
+    discard.type = "discard";
+    discard.seat = 0;
+    discard.cardIndex = 0;
+    room.submit(discard);
+    room.pump();
+    REQUIRE(findPub("card_discarded") != nullptr);
+    CHECK(findPub("card_discarded")->cards.size() == 1);  // the pile card is public
+    for (const Event& e : pub) {
+        CHECK(e.type != "coins");
+        CHECK(e.type != "hint");
+        if (e.type == "deal" || e.type == "card_drawn") CHECK(e.cards.empty());
+    }
+}
+
+TEST_CASE("room: commands from invalid seats (spectator -1) are dropped") {
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    Recorder r0;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [](const Event&) {});
+    submitStartMatch(room);
+    REQUIRE(room.session().currentSeat() == 0);
+
+    for (int seat : {-1, -2, 2, 99}) {
+        Command draw;
+        draw.type = "draw";
+        draw.seat = seat;
+        room.submit(draw);
+        Command discard;
+        discard.type = "discard";
+        discard.seat = seat;
+        discard.cardIndex = 0;
+        room.submit(discard);
+        room.pump();
+        CHECK(room.session().currentSeat() == 0);
+        CHECK(room.session().hand(0).size() == 10);
+        CHECK(room.session().hand(1).size() == 10);
+    }
+}
+
+TEST_CASE("client state: a spectator holds no cards and is never on turn") {
+    ClientState st;
+    st.localSeat = -1;
+    CHECK(st.spectating());
+
+    // Even a deal carrying cards (a rogue host) must not fill the hand.
+    Event deal;
+    deal.type = "deal";
+    deal.number = 1;
+    deal.number2 = 21;
+    deal.counts = {10, 10};
+    deal.cards = {{1, 0, false}, {13, 3, true}};
+    st.apply(deal);
+    CHECK(st.hand.empty());
+    CHECK(st.counts == std::vector<int>({10, 10}));
+
+    Event ts;
+    ts.type = "turn_start";
+    ts.number = 0;
+    st.apply(ts);
+    CHECK_FALSE(st.ourTurn());
+    CHECK(st.phase == Phase::Idle);
+    CHECK_FALSE(st.mustDraw());
+    CHECK_FALSE(st.mustDiscard());
+
+    // Another seat's draw updates counts/stock but never the spectating hand.
+    Event drawn;
+    drawn.type = "card_drawn";
+    drawn.seat = 0;
+    drawn.number = 20;
+    drawn.text2 = "stock";
+    drawn.counts = {11, 10};
+    drawn.cards = {{5, 2, false}};
+    st.apply(drawn);
+    CHECK(st.hand.empty());
+    CHECK(st.counts[0] == 11);
+    CHECK(st.stockCount == 20);
+
+    // The seat -1 catch-up snapshot itself carries an empty hand.
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    room.setHandler(0, [](const Event&) {});
+    room.setHandler(1, [](const Event&) {});
+    submitStartMatch(room);
+    const std::string snap = json::dump(snapshotValue(room.session(), -1));
+    const json::Value parsed = json::parse(snap);
+    CHECK(parsed.get("hand").asArray().empty());
+    CHECK(parsed.get("counts").asArray().size() == 2);
+
+    st.applySnapshot(snap);
+    CHECK(st.hand.empty());
+    CHECK(st.counts.size() == 2);
+    CHECK_FALSE(st.ourTurn());
+    CHECK(st.phase == Phase::Idle);
 }

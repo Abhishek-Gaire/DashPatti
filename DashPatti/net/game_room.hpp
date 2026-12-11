@@ -44,6 +44,12 @@ public:
 
     void setSeats(const std::vector<SeatConfig>& seats);
     void setHandler(int seat, Handler handler);
+    // Spectator broadcast hook (10 Mahra #8): invoked with every public
+    // event - each emitAll event verbatim, plus card-stripped deal /
+    // card_drawn events (never any card data).  Private per-seat events
+    // (hint, coins, error, a seat's own drawn card) are never broadcast,
+    // so the host link can forward these to seat -1 spectators safely.
+    void setBroadcastHandler(Handler handler) { broadcastHandler_ = std::move(handler); }
 
     // Snapshot persistence (10 Mahra #15): the room saves itself whenever
     // the command queue drains with pending changes; an empty path
@@ -98,6 +104,7 @@ public:
 private:
     void emit(const Event& ev, int seat);
     void emitAll(const Event& ev);
+    void broadcast(const Event& ev);  // spectator-safe public events only
     void deliver();  // hand the queued events to the clients, once per frame
     void handle(const Command& cmd);
     void startMatch(const Command& cmd);
@@ -115,6 +122,7 @@ private:
     GameSession session_;
     std::vector<SeatConfig> seats_;
     std::vector<Handler> handlers_;
+    Handler broadcastHandler_;
     std::vector<EventQueue> queues_;  // one per seat, drained once per frame
     mutable std::mutex submitMutex_;  // submit() may run on a transport thread
     std::deque<Command> queue_;
