@@ -223,8 +223,9 @@ private:
         int wins = 0;
         int runs = 0;
         for (int i = 0; i < playouts_; ++i) {
+            // The view is already post-draw (11 cards): discard the
+            // candidate directly in the determinized clone.
             GameSession sim = makeSim(view, seat);
-            if (!sim.draw(seat, DrawSource::Stock)) continue;
             if (!sim.discard(seat, cardIndex)) continue;
             ++runs;
             if (playout(sim, seat)) ++wins;

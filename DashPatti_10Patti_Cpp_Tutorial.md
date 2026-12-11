@@ -288,11 +288,13 @@ tests):
   is locked.
 - **No printed jokers, no multiple decks** — the maal rank is generated from
   the face-up card.
-- **No web client, no server binary, no networking** in this game: the
-  raylib client runs an in-process room (loopback) with AI seats. The
-  `Transport` seam exists so a LAN transport *could* be added later, but none
-  ships, and `ui/reference.html` is design reference only — never compiled,
-  embedded, or served.
+- **No web client and no standalone server binary:** the raylib client runs
+  an in-process room (loopback) with AI seats for single-device play.
+  Multiplayer is client-hosted over the `Transport` seam — a TCP listener
+  plus LAN discovery on desktop, Bluetooth RFCOMM on Android — with the host
+  device running the same `GameRoom`; there is no internet/online play.
+  `ui/reference.html` is design reference only — never compiled, embedded,
+  or served.
 
 ---
 
@@ -419,9 +421,9 @@ vocabulary between `GameRoom` and the client.
 (`deal` and `card_drawn`) and the other seats' **counts**. The declaring
 player's melds are the only private cards ever revealed, at declaration time.
 `GameRoom::emit()` is the single routing point; `draw`/`declare`/`discard`
-are rejected unless the sender owns the current turn seat. Even though the
-game is single-device, the invariant is enforced and tested so a future LAN
-transport cannot leak hands.
+are rejected unless the sender owns the current turn seat. The invariant is
+enforced and tested on every transport (loopback, hosted TCP/Bluetooth,
+spectators), so hands cannot leak to other seats.
 
 ---
 
@@ -525,9 +527,9 @@ carries it per seat (`SeatConfig`) so tests and the simulator can mix levels.
   preserving public counts — the AI never peeks at the true assignment),
   and play out with random-legal continuations to estimate each source's
   round-win rate (`kMcPlayouts`, default 400 per decision in
-  `core/rules.hpp`, scaled by the speed setting in the client). The discard
-  choice is currently degenerate (all simulated win rates come out 0, so it
-  falls back to the top heuristic candidate) — see the AI doc.
+  `core/rules.hpp`, scaled by the speed setting in the client). Measured at
+  20 playouts, Monte-Carlo trails Default on both simulated choices (see
+  "Measured strength" in the AI doc).
 
 Both policies are seeded per seat and snapshot-safe; neither reads
 opponents' hands, match score, or stakes (see Limitations in the AI doc).
@@ -576,9 +578,9 @@ ctest --test-dir build-rl --output-on-failure
   explicitly as the legal no-winner terminal); the maal rank never changes
   mid-round; coins conserved with AI top-ups accounted; dealer = previous
   round's winner.
-- Smoke tests are in-process (no server exists to smoke-test): a shell script
-  drives `dashpatti_sim` with fixed seeds and replays recorded event logs
-  through `test_room.cpp`.
+- Smoke tests are in-process (hosting runs inside a client process; there is
+  no separate server to smoke-test): a shell script drives `dashpatti_sim`
+  with fixed seeds and replays recorded event logs through `test_room.cpp`.
 
 ---
 

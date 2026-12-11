@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <random>
 #include <vector>
 
 #include "core/ai.hpp"
@@ -76,6 +78,68 @@ TEST_CASE("ai: runPotential counts an ace at both ends of a run") {
                                    C(13, S_Spade), C(4, S_Diamond), C(12, S_Diamond),
                                    C(6, S_Club)};
     CHECK(handValue(aceRun, 6) == 30430);  // pure 3 + covered 3 + pair potential 5
+}
+
+TEST_CASE("ai: randomly constructed declarable hands all pass the fast filter") {
+    // Guards the necessary-condition prefilter in findValidDeclaration:
+    // hands built to be declarable (a pure run plus wilds allowed
+    // elsewhere) must never be rejected by it.
+    std::mt19937_64 rng(20261211);
+    for (int trial = 0; trial < 300; ++trial) {
+        const int maal = 1 + static_cast<int>(rng() % 13);
+        bool used[52] = {};
+        std::vector<Card> hand;
+        auto addCard = [&](int rank, int suit) {
+            const int id = cardId(Card{rank, suit});
+            if (used[id]) return false;
+            used[id] = true;
+            hand.push_back(Card{rank, suit});
+            return true;
+        };
+        auto addMaal = [&]() {
+            for (int s = 0; s < 4; ++s)
+                if (addCard(maal, s)) return true;
+            return false;
+        };
+        auto addRun = [&](int size, bool pure) {
+            const int suit = static_cast<int>(rng() % 4);
+            const int lo = 1 + static_cast<int>(rng() % static_cast<uint64_t>(15 - size));
+            for (int v = lo; v < lo + size; ++v) {
+                const int rank = v == 14 ? 1 : v;
+                if (!pure && (rng() % 3 == 0)) {
+                    if (addMaal()) continue;
+                }
+                if (!addCard(rank, suit)) addMaal();
+            }
+        };
+        auto addSet = [&](int size) {
+            const int rank = 1 + static_cast<int>(rng() % 13);
+            int suits[4] = {0, 1, 2, 3};
+            for (int i = 3; i > 0; --i) std::swap(suits[i], suits[rng() % (i + 1)]);
+            int placed = 0;
+            for (int s : suits) {
+                if (placed == size) break;
+                if (addCard(rank, s)) ++placed;
+            }
+            while (placed < size && addMaal()) ++placed;
+        };
+
+        const bool pureFour = (rng() % 2 == 0);
+        addRun(pureFour ? 4 : 3, true);
+        if (pureFour) {
+            addSet(3);
+            (rng() % 2 == 0) ? addRun(3, false) : addSet(3);
+        } else {
+            (rng() % 2 == 0) ? addSet(4) : addRun(4, false);
+            (rng() % 2 == 0) ? addSet(3) : addRun(3, false);
+        }
+        // Faltu: any unused card.
+        for (int id = 0; id < 52 && static_cast<int>(hand.size()) < 11; ++id)
+            if (!used[id]) addCard(cardFromId(id).rank, cardFromId(id).suit);
+        REQUIRE(static_cast<int>(hand.size()) == 11);
+        std::shuffle(hand.begin(), hand.end(), rng);
+        CHECK(canDeclare(hand, maal));
+    }
 }
 
 TEST_CASE("ai: the just-picked discard is never the chosen discard") {

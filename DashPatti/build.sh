@@ -30,7 +30,7 @@ for src in net/game_room.cpp net/json_lite.cpp net/settings_store.cpp net/stats_
 done
 
 echo "[build] simulator"
-$CXX "${FLAGS[@]}" -I sim sim/sim_main.cpp sim/simulator.cpp "${CORE_OBJS[@]}" -o "$OUT/dashpatti_sim"
+$CXX "${FLAGS[@]}" -pthread -I sim sim/sim_main.cpp sim/simulator.cpp "${CORE_OBJS[@]}" -o "$OUT/dashpatti_sim"
 
 echo "[build] tests"
 $CXX "${FLAGS[@]}" tests/test_main.cpp tests/test_melds.cpp "${CORE_OBJS[@]}" -o "$OUT/dashpatti_melds_tests"

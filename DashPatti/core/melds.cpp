@@ -10,16 +10,6 @@ namespace {
 
 // Rank values used for runs: 1..13 plus ace-high 14.
 // A window is a run of n consecutive values, e.g. n=3 -> {1,2,3} ... {12,13,14}.
-struct Window {
-    int lo;
-    int hi;
-};
-
-std::vector<Window> runWindows(int n) {
-    std::vector<Window> w;
-    for (int lo = 1; lo + n - 1 <= 14; ++lo) w.push_back({lo, lo + n - 1});
-    return w;
-}
 
 // Does a natural rank fit a run value?  Ace fits value 1 (low) or 14 (high).
 bool rankFitsValue(int rank, int value) {
@@ -30,31 +20,23 @@ bool rankFitsValue(int rank, int value) {
 // A card is a maal (joker) card when its rank equals the round's maal rank.
 inline bool isMaal(const Card& c, int maalRank) { return c.rank == maalRank; }
 
-struct Matcher {
-    const std::vector<Card>* cards;
-    Window w;
-    std::vector<char> used;
-
-    bool go(size_t idx) {
-        if (idx == cards->size()) return true;
-        const Card& c = (*cards)[idx];
-        for (int v = w.lo; v <= w.hi; ++v) {
-            if (used[v - w.lo]) continue;
-            if (!rankFitsValue(c.rank, v)) continue;
-            used[v - w.lo] = 1;
-            if (go(idx + 1)) return true;
-            used[v - w.lo] = 0;
-        }
-        return false;
+// Can these cards be placed into distinct values of a run window?
+// Small bipartite matching (at most 4 cards) solved by backtracking on
+// stack arrays only — this runs per subset, so it must not allocate.
+bool assignRecN(const Card* cards, int nn, int idx, int lo, int win, bool used[4]) {
+    if (idx == nn) return true;
+    for (int v = lo; v < lo + win; ++v) {
+        if (used[v - lo] || !rankFitsValue(cards[idx].rank, v)) continue;
+        used[v - lo] = true;
+        if (assignRecN(cards, nn, idx + 1, lo, win, used)) return true;
+        used[v - lo] = false;
     }
-};
+    return false;
+}
 
-// Can these cards be placed into distinct values of the window?  Small
-// bipartite matching (at most 4 cards) solved by backtracking.
-bool assignableToWindow(const std::vector<Card>& cards, const Window& w) {
-    if (cards.empty()) return true;
-    Matcher m{&cards, w, std::vector<char>(w.hi - w.lo + 1, 0)};
-    return m.go(0);
+bool assignableStack(const Card* cards, int nn, int lo, int win) {
+    bool used[4] = {false, false, false, false};
+    return assignRecN(cards, nn, 0, lo, win, used);
 }
 
 std::vector<int> indicesOf(uint32_t mask) {
@@ -63,12 +45,6 @@ std::vector<int> indicesOf(uint32_t mask) {
         if (mask & (1u << i)) out.push_back(i);
     }
     return out;
-}
-
-uint32_t maskOf(const std::vector<int>& idx) {
-    uint32_t m = 0;
-    for (int i : idx) m |= (1u << i);
-    return m;
 }
 
 // Per-hand lookup tables of legal groups, so the partition search is cheap.
@@ -80,41 +56,39 @@ struct HandTables {
 // suit and rank).  *pure is set when the group is ALREADY a natural run,
 // i.e. every card plays at its natural face (a maal card playing as itself
 // keeps the run pure).
-bool groupIsRun(const std::vector<Card>& hand, const std::vector<int>& idx, int maalRank, bool* pure) {
-    int n = static_cast<int>(idx.size());
+bool groupIsRunArr(const std::vector<Card>& hand, const int* idx, int n, int maalRank,
+                   bool* pure) {
     if (n != 3 && n != 4) return false;
 
-    std::vector<Card> all;
-    std::vector<Card> naturals;
+    Card all[4];
+    Card naturals[4];
+    int nn = 0;
     int naturalSuit = -1;
     bool suitOk = true;
-    for (int i : idx) {
-        const Card& c = hand[i];
-        all.push_back(c);
+    for (int k = 0; k < n; ++k) {
+        const Card& c = hand[idx[k]];
+        all[k] = c;
         if (isMaal(c, maalRank)) continue;
         if (naturalSuit < 0) naturalSuit = c.suit;
-        else if (naturalSuit != c.suit) suitOk = false;
-        naturals.push_back(c);
+        else if (c.suit != naturalSuit) suitOk = false;
+        naturals[nn++] = c;
     }
     if (!suitOk) return false;  // mixed suits: no same-suit run possible
 
     bool anyRun = false;
-    for (const Window& w : runWindows(n)) {
-        if (!naturals.empty() && !assignableToWindow(naturals, w)) continue;
+    for (int lo = 1; lo + n - 1 <= 14; ++lo) {
+        if (nn > 0 && !assignableStack(naturals, nn, lo, n)) continue;
         anyRun = true;
         if (pure) {
             // Pure: every card, wilds included, plays at its natural face in
             // one suit.
-            int s = all.front().suit;
-            for (const Card& c : all) {
-                if (c.suit != s) continue;
-            }
+            const int s = all[0].suit;
             bool sameSuit = true;
-            for (const Card& c : all) {
-                if (c.suit != s) { sameSuit = false; break; }
+            for (int k = 0; k < n; ++k) {
+                if (all[k].suit != s) { sameSuit = false; break; }
             }
             if (!sameSuit) continue;
-            if (!assignableToWindow(all, w)) continue;
+            if (!assignableStack(all, n, lo, n)) continue;
             *pure = true;
         }
     }
@@ -123,12 +97,11 @@ bool groupIsRun(const std::vector<Card>& hand, const std::vector<int>& idx, int 
 }
 
 // Can the group be n of a kind?  Maal cards are wild here too.
-bool groupIsSet(const std::vector<Card>& hand, const std::vector<int>& idx, int maalRank) {
-    int n = static_cast<int>(idx.size());
+bool groupIsSetArr(const std::vector<Card>& hand, const int* idx, int n, int maalRank) {
     if (n != 3 && n != 4) return false;
     int rank = -1;
-    for (int i : idx) {
-        const Card& c = hand[i];
+    for (int k = 0; k < n; ++k) {
+        const Card& c = hand[idx[k]];
         if (isMaal(c, maalRank)) continue;
         if (rank < 0) rank = c.rank;
         else if (rank != c.rank) return false;
@@ -136,13 +109,74 @@ bool groupIsSet(const std::vector<Card>& hand, const std::vector<int>& idx, int 
     return true;  // rank<0 means an all-wild group: n of a kind of any rank
 }
 
-GroupAnalysis analyze(const std::vector<Card>& hand, const std::vector<int>& idx, int maalRank) {
+GroupAnalysis analyzeArr(const std::vector<Card>& hand, const int* idx, int n, int maalRank) {
     GroupAnalysis a;
     bool pure = false;
-    a.canRun = groupIsRun(hand, idx, maalRank, &pure);
+    a.canRun = groupIsRunArr(hand, idx, n, maalRank, &pure);
     a.pureRun = pure;
-    a.canSet = groupIsSet(hand, idx, maalRank);
+    a.canSet = groupIsSetArr(hand, idx, n, maalRank);
     return a;
+}
+
+GroupAnalysis analyze(const std::vector<Card>& hand, const std::vector<int>& idx, int maalRank) {
+    return analyzeArr(hand, idx.data(), static_cast<int>(idx.size()), maalRank);
+}
+
+// --- cheap necessary conditions for a declaration ---------------------------
+// Allocation-free prefilter in front of the partition search: most hands
+// (notably random Monte-Carlo playout hands) fail one of these, and skipping
+// the search changes no results because both conditions are necessary.
+//   1. a natural same-suit run of 3 exists (ace low or high), and
+//   2. at least 10 cards each belong to some legal 3-card group (a legal
+//      4-group always contains a legal 3-subgroup, so checking triples
+//      bounds the melded cards from above).
+
+bool tripleIsRunOrSet(const Card& a, const Card& b, const Card& c, int maalRank) {
+    const Card all[3] = {a, b, c};
+    Card nat[3];
+    int nn = 0;
+    int rank = -1, suit = -1;
+    bool setOk = true, suitOk = true;
+    for (const Card& x : all) {
+        if (isMaal(x, maalRank)) continue;
+        nat[nn++] = x;
+        if (rank < 0) rank = x.rank;
+        else if (x.rank != rank) setOk = false;
+        if (suit < 0) suit = x.suit;
+        else if (x.suit != suit) suitOk = false;
+    }
+    if (setOk) return true;
+    if (!suitOk) return false;
+    for (int lo = 1; lo + 2 <= 14; ++lo)
+        if (assignableStack(nat, nn, lo, 3)) return true;
+    return false;
+}
+
+bool hasNaturalRun3(const std::vector<Card>& hand) {
+    bool fit[4][15] = {};
+    for (const Card& c : hand) {
+        if (c.suit < 0 || c.suit > 3 || c.rank < 1 || c.rank > 13) continue;
+        fit[c.suit][c.rank] = true;
+        if (c.rank == 1) fit[c.suit][14] = true;  // ace high
+    }
+    for (int s = 0; s < 4; ++s)
+        for (int lo = 1; lo + 2 <= 14; ++lo)
+            if (fit[s][lo] && fit[s][lo + 1] && fit[s][lo + 2]) return true;
+    return false;
+}
+
+int groupableCount(const std::vector<Card>& hand, int maalRank) {
+    const int n = static_cast<int>(hand.size());
+    bool g[16] = {};
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j)
+            for (int k = j + 1; k < n; ++k)
+                if (tripleIsRunOrSet(hand[i], hand[j], hand[k], maalRank)) {
+                    g[i] = g[j] = g[k] = true;
+                }
+    int cnt = 0;
+    for (int i = 0; i < n; ++i) cnt += g[i] ? 1 : 0;
+    return cnt;
 }
 
 
@@ -166,18 +200,18 @@ GroupSet buildGroups(const std::vector<Card>& hand, int maalRank) {
     for (int a = 0; a < n; ++a) {
         for (int b = a + 1; b < n; ++b) {
             for (int c = b + 1; c < n; ++c) {
-                std::vector<int> g3 = {a, b, c};
-                GroupAnalysis an = analyze(hand, g3, maalRank);
-                uint32_t m3 = maskOf(g3);
+                const int g3[3] = {a, b, c};
+                GroupAnalysis an = analyzeArr(hand, g3, 3, maalRank);
+                uint32_t m3 = (1u << a) | (1u << b) | (1u << c);
                 if (an.canRun || an.canSet) {
                     gs.valid.push_back(m3);
                     gs.byLow[a].push_back(m3);
                 }
                 if (an.pureRun) gs.pure.push_back(m3);
                 for (int d = c + 1; d < n; ++d) {
-                    std::vector<int> g4 = {a, b, c, d};
-                    GroupAnalysis an4 = analyze(hand, g4, maalRank);
-                    uint32_t m4 = maskOf(g4);
+                    const int g4[4] = {a, b, c, d};
+                    GroupAnalysis an4 = analyzeArr(hand, g4, 4, maalRank);
+                    uint32_t m4 = m3 | (1u << d);
                     if (an4.canRun || an4.canSet) {
                         gs.valid.push_back(m4);
                         gs.byLow[a].push_back(m4);
@@ -305,21 +339,24 @@ bool findValidDeclaration(const std::vector<Card>& hand, int maalRank, MeldPlan&
                           std::vector<MeldPlan>* alternatives) {
     int n = static_cast<int>(hand.size());
     if (n != kCardsPerHand + 1) return false;
+    // Necessary conditions first: declarable hands always pass both, so
+    // this never changes the result, only how fast "no" is reached.
+    if (!hasNaturalRun3(hand) || groupableCount(hand, maalRank) < 10) return false;
 
     HandTables t;
     for (int a = 0; a < n; ++a) {
         for (int b = a + 1; b < n; ++b) {
             for (int c = b + 1; c < n; ++c) {
-                std::vector<int> g3 = {a, b, c};
-                GroupAnalysis an = analyze(hand, g3, maalRank);
-                uint32_t m3 = maskOf(g3);
+                const int g3[3] = {a, b, c};
+                GroupAnalysis an = analyzeArr(hand, g3, 3, maalRank);
+                uint32_t m3 = (1u << a) | (1u << b) | (1u << c);
                 if (an.canRun) t.run3[m3] = true;
                 if (an.canSet) t.set3[m3] = true;
                 if (an.pureRun) t.pure3[m3] = true;
                 for (int d = c + 1; d < n; ++d) {
-                    std::vector<int> g4 = {a, b, c, d};
-                    GroupAnalysis an4 = analyze(hand, g4, maalRank);
-                    uint32_t m4 = maskOf(g4);
+                    const int g4[4] = {a, b, c, d};
+                    GroupAnalysis an4 = analyzeArr(hand, g4, 4, maalRank);
+                    uint32_t m4 = m3 | (1u << d);
                     if (an4.canRun) t.run4[m4] = true;
                     if (an4.canSet) t.set4[m4] = true;
                     if (an4.pureRun) t.pure4[m4] = true;

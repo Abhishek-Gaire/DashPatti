@@ -46,7 +46,7 @@ endif()
 # the headless AI-vs-AI simulator
 add_executable(dashpatti_sim sim/sim_main.cpp sim/simulator.cpp)
 target_include_directories(dashpatti_sim PRIVATE sim)
-target_link_libraries(dashpatti_sim PRIVATE dashpatti_core)
+target_link_libraries(dashpatti_sim PRIVATE dashpatti_core Threads::Threads)
 
 if(DASHPATTI_BUILD_TESTS)
     enable_testing()

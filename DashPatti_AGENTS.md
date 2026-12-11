@@ -155,12 +155,16 @@ intuition (the policies as implemented are documented in
   `finishMatch()`, and the validator in `melds.cpp`).
 - Add or update tests in `tests/` and invariants in `sim/simulator.hpp` when
   rules change; room/store changes belong in `tests/test_room.cpp`.
-- New frontends (future LAN peer, Android/JNI wrapper) implement the
-  `Transport` seam and feed `GameRoom`; do not duplicate seat routing or
-  declaration validation in the adapter.
+- New transports/frontends (LAN peer transport, Android/JNI wrapper)
+  implement the `Transport` seam and feed `GameRoom`; do not duplicate
+  seat routing or declaration validation in the adapter.
 - Generated/runtime files (`build/`, `build-rl/`, `settings.json`,
   `stats.json`, generated atlas/sounds headers) are intentionally ignored —
   don't force-add them unless asked.
-- This is a single-device game with no server binary; do not reintroduce a
-  web client, WebSocket/TCP listeners, or network discovery unless the owner
-  asks, and never serve or compile `ui/reference.html`.
+- Default play is single-device against the in-process `GameRoom`.
+  Multiplayer is client-hosted only: the host device runs the same
+  `GameRoom` behind a TCP listener + LAN discovery (desktop) or Bluetooth
+  RFCOMM (Android) — there is no standalone server binary, no web client,
+  and no internet/online play. Do not add a server binary, web client, or
+  internet matchmaking unless the owner asks, and never serve or compile
+  `ui/reference.html`.

@@ -36,7 +36,9 @@ std::unique_ptr<AiPolicy> makeAi(AiLevel lvl, uint64_t seed, int playouts = kMcP
 - **Settings:** `settings.aiLevel` (Settings screen, 0 = Default,
   1 = Monte-Carlo) is applied to *every* computer seat, in local matches
   and in matches hosted by a client device. Hosting runs the in-process
-  `GameRoom` on that device — there is no server binary and no listener.
+  `GameRoom` on that device (TCP listener + LAN discovery, or Bluetooth
+  on Android) — there is no standalone server binary, web client, or
+  internet play.
   The room still carries a per-seat level in `SeatConfig`, so tests and
   the simulator can mix levels per seat regardless of transport.
 - **Seeds:** each seat's policy gets its own `std::mt19937_64`, seeded
@@ -137,25 +139,38 @@ discard choices are evaluated by simulation:
   scored by simulated win rate after discarding it; the best rate wins
   (strict `>`, so earlier candidates win ties).
 
-### Known discrepancy in the Monte-Carlo discard choice
+### Measured strength: Default vs Monte-Carlo
 
-`winRateAfterDiscard` (core/ai.cpp) begins each playout with
+The discard simulation originally began each playout with
 `sim.draw(seat, DrawSource::Stock)` on a clone of the *current* view —
-but at discard time the hand already holds 11 cards, and
-`GameSession::draw` requires exactly 10, so every simulated draw fails,
-every playout is skipped, and every candidate's win rate is 0.0. The
-strict-`>` scan therefore keeps the first candidate: **as shipped, the
-Monte-Carlo discard degenerates to the top heuristic candidate**, the
-same argmax the Default policy uses (modulo the Default's `- rank`
-tie-break). The Monte-Carlo *draw* choice is genuinely simulated; only
-the discard choice is not.
+but at discard time the hand already holds 11 cards and
+`GameSession::draw` requires exactly 10, so every playout was skipped,
+every candidate scored 0.0, and the discard choice silently degenerated
+to the top heuristic candidate. The spurious draw has been removed
+(the clone is already in the post-draw state, `pickupCardId` intact,
+and the candidate is discarded directly).
 
-The obvious fix — drop the spurious draw and discard the candidate
-directly in the clone (the clone is already in the post-draw state,
-with `pickupCardId` intact) — changes AI strength, so per repo
-convention it should land with paired-match simulator data before/after
-(see "Measuring AI changes"), not on intuition. It is deliberately not
-applied yet.
+Paired measurement around that fix (4-player tables, 400 matches per
+orientation, seed 42, **20 playouts**, specs `DMDM` + `MDMD` pooled;
+"degenerate" = the pre-fix discard behavior, "fixed" = simulated
+discards):
+
+| Variant | MC match-win share | MC round-win share |
+|---|---|---|
+| Degenerate discard (baseline) | 39.8% (335/841 awarded, ±3.3pt) | 44.2% (1413/3200) |
+| Fixed discard | 32.0% (268/837 awarded, ±3.2pt) | 38.6% (1235/3200) |
+
+Both Monte-Carlo variants **trail Default** at 20 playouts, and the
+fixed discard trails the degenerate one: picking among six close
+heuristic candidates by win rates estimated from ~20 random-legal
+playouts mostly chases sampling noise (and the random continuation is
+a poor model of heuristic opponents). The fix is kept because the
+degenerate loop was dead code misrepresenting the design, but on
+strength alone the pre-fix behavior measured better at this playout
+count. The client's default is 400 playouts, which is unmeasured
+here (roughly 20× the runtime above); whether simulated selection
+helps or hurts there is an open question for a longer measurement or
+a heuristic-playout redesign — not something to settle by intuition.
 
 ## Edge cases
 
@@ -184,7 +199,7 @@ All of the AI's constants, in one place (`core/ai.cpp` unless noted):
 | Discard tie-break | `scoreHand(rest) * 1000 - rank` | Prefer discarding the lower rank on ties (Default + candidates) |
 | Default pickup threshold | gain ≥ 20 | Minimum `scoreHand` gain to take the top discard instead of stock |
 | Deciding-seat playouts | 400 (`kMcPlayouts`, `core/rules.hpp`) | Simulations per candidate; client scales to `max(30, 400 × speed)` |
-| Discard candidates (MC) | top 6 by heuristic score | Which discards get simulated (currently moot — see discrepancy above) |
+| Discard candidates (MC) | top 6 by heuristic score | Which discards get simulated, each with `playouts` continuations |
 | Playout pickup chance | 25% | Odds a playout draws from the discard pile when non-empty |
 | Playout declare chance | 75% | Odds a playout declares when a declaration is available |
 | Playout iteration cap | 600 | Safety bound; hitting it scores as a loss (above) |
@@ -222,7 +237,11 @@ the incumbent on the rest over identical deals replayed with seating
 swapped, win rate with a 95% interval. At 35–50% win rates, 10,000
 matches give a standard error of ~0.5 points, so a 1-point gain needs
 tens of thousands of games. `./build/dashpatti_sim [matches] [seed]
-[levels] [playouts]` runs AI-vs-AI matches with invariant checks;
+[levels] [playouts]` runs AI-vs-AI matches with invariant checks
+(progress to stderr every ~5% of matches per table size — Monte-Carlo
+runs at the client's 400 playouts are slow, so paired MC measurements
+need patience or reduced playouts, with the caveat that fewer playouts
+measure a weaker MC);
 `levels` takes one char per seat (`D`/`M`, e.g. `DMDM`), so paired runs
 are two invocations with complementary specs and the same seed (`DMDM`
 then `MDMD`) — compare the per-seat match-win totals. Dedicated policy
@@ -243,8 +262,9 @@ determinism.
   heuristic — win rates estimate outcomes against random continuation
   play, which biases choices compared to play against the real Default
   heuristic.
-- Monte-Carlo discard selection is currently degenerate (see above)
-  until the `winRateAfterDiscard` fix lands with measurements.
+- At measured playout counts (20) Monte-Carlo trails Default on both
+  its simulated choices (see "Measured strength" above); the client's
+  400-playout configuration is unmeasured.
 - **No opponent modeling:** neither policy reads opponents' past
   pickups or discards, discard history beyond the pile top, or declared
   (shown) melds. Monte-Carlo playouts model opponents as random-legal
