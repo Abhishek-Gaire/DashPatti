@@ -38,6 +38,7 @@ void ClientState::reset() {
     canDeclare = false;
     plans.clear();
     selected = -1;
+    hintIndex = -1;
     turnElapsed = 0.0f;
     message.clear();
     messageTimer = 0.0f;
@@ -83,6 +84,7 @@ void ClientState::apply(const Event& ev) {
         roundNo = ev.number > 0 ? ev.number : roundNo;
         stockCount = ev.number2 > 0 ? ev.number2 : stockCount;
         selected = -1;
+        hintIndex = -1;
         justDrawn.clear();
         refreshDeclaration();
         return;
@@ -99,7 +101,10 @@ void ClientState::apply(const Event& ev) {
         // change (or the first announcement) restarts the idle clock.
         const bool newTurn = ev.number != currentSeat || phase == Phase::Idle;
         currentSeat = ev.number;
-        if (newTurn) turnElapsed = 0.0f;
+        if (newTurn) {
+            turnElapsed = 0.0f;
+            hintIndex = -1;
+        }
         if (currentSeat == localSeat) {
             phase = (static_cast<int>(hand.size()) == kCardsPerHand) ? Phase::AwaitDraw : Phase::AwaitDiscard;
         } else {
@@ -109,6 +114,7 @@ void ClientState::apply(const Event& ev) {
         return;
     }
     if (ev.type == "card_drawn") {
+        hintIndex = -1;
         counts = ev.counts;
         stockCount = ev.number;
         if (ev.text2 == "discard" && !discardPile.empty()) discardPile.erase(discardPile.begin());
@@ -124,6 +130,7 @@ void ClientState::apply(const Event& ev) {
         return;
     }
     if (ev.type == "card_discarded") {
+        hintIndex = -1;
         counts = ev.counts;
         if (ev.seat == localSeat && !ev.cards.empty()) {
             const CardInfo& c = ev.cards.back();
@@ -143,6 +150,10 @@ void ClientState::apply(const Event& ev) {
     }
     if (ev.type == "stock_reshuffled") {
         stockCount = ev.number;
+        return;
+    }
+    if (ev.type == "hint") {
+        hintIndex = ev.number;
         return;
     }
     if (ev.type == "declared") {

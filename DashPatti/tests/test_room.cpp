@@ -517,3 +517,45 @@ TEST_CASE("room: player names are sanitized") {
     CHECK(sanitizePlayerName(std::string(40, 'x')) == std::string(16, 'x'));
     CHECK(sanitizePlayerName(std::string(15, 'x') + " yz") == std::string(15, 'x'));
 }
+
+TEST_CASE("room: the hint is private and only on your discard turn") {
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    Recorder r0, r1;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [&](const Event& ev) { r1(ev); });
+    submitStartMatch(room);
+    REQUIRE(room.session().currentSeat() == 0);
+
+    Command hint;
+    hint.type = "hint";
+    hint.seat = 0;
+    // No hint before drawing: the hand still holds 10 cards.
+    room.submit(hint);
+    room.pump();
+    CHECK(r0.find("hint") == nullptr);
+    REQUIRE(r0.find("error") != nullptr);
+
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    room.submit(draw);
+    room.pump();
+    REQUIRE(room.session().hand(0).size() == 11);
+
+    room.submit(hint);
+    room.pump();
+    REQUIRE(r0.find("hint") != nullptr);
+    CHECK(r0.find("hint")->number >= 0);
+    CHECK(r0.find("hint")->number < 11);
+    CHECK(r1.find("hint") == nullptr);  // private: never leaks to the other seat
+
+    // A hint from a seat whose turn it is not is rejected.
+    Command stale;
+    stale.type = "hint";
+    stale.seat = 1;
+    room.submit(stale);
+    room.pump();
+    CHECK(r1.find("hint") == nullptr);
+    REQUIRE(r1.find("error") != nullptr);
+}

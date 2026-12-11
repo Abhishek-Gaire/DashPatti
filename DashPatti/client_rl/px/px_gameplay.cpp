@@ -229,7 +229,8 @@ void dropZone() {
 }
 
 // -------------------------------------------------------------- hand ---
-void drawHandCard(const Card& c, const HandSlot& slot, bool selected, bool maal) {
+void drawHandCard(const Card& c, const HandSlot& slot, bool selected, bool maal,
+                  bool hinted = false) {
     rlPushMatrix();
     rlTranslatef(slot.pivot.x, slot.pivot.y, 0.0f);
     rlRotatef(slot.angleDeg, 0.0f, 0.0f, 1.0f);
@@ -237,6 +238,7 @@ void drawHandCard(const Card& c, const HandSlot& slot, bool selected, bool maal)
     cardFace(c, dst);
     if (maal) roundedOutline(Rectangle{dst.x - 2, dst.y - 2, dst.width + 4, dst.height + 4}, 7.0f,
                              2.0f, gold());
+    if (hinted) glow(Rectangle{dst.x - 4, dst.y - 4, dst.width + 8, dst.height + 8}, 8.0f);
     if (selected) roundedOutline(Rectangle{dst.x - 3, dst.y - 3, dst.width + 6, dst.height + 6}, 8.0f,
                                  3.0f, WHITE);
     rlPopMatrix();
@@ -248,7 +250,8 @@ void drawHand(const GameplayView& v) {
     for (size_t i = 0; i < v.hand->size(); ++i) {
         if (static_cast<int>(i) == v.draggingCard || static_cast<int>(i) == v.hiddenCard) continue;
         const Card& c = (*v.hand)[i];
-        drawHandCard(c, slots[i], static_cast<int>(i) == v.selected, c.rank == v.maalRank);
+        drawHandCard(c, slots[i], static_cast<int>(i) == v.selected, c.rank == v.maalRank,
+                     static_cast<int>(i) == v.hintCard);
     }
     if (v.draggingCard >= 0 && v.draggingCard < static_cast<int>(v.hand->size())) {
         Rectangle dst{v.dragPos.x - kCardW * 0.5f, v.dragPos.y - kCardH * 0.5f, kCardW, kCardH};
@@ -302,6 +305,20 @@ void declareButton(const GameplayView& v, HitMap& hits) {
     keyText("game_declare", r.x + (r.width - w) * 0.5f, r.y + 14.0f, 19,
             v.canDeclare ? ink() : Color{ink().r, ink().g, ink().b, 140});
     if (v.canDeclare) hits.add("btn-declare", Rect{r.x, r.y, r.width, r.height});
+}
+
+// The hint that sits left of Declare during the discard phase.
+void hintButton(const GameplayView& v, HitMap& hits) {
+    if (!v.canHint) return;
+    const Rectangle canvas = layout::canvasRect();
+    const float rightEdge = canvas.x + canvas.width - layout::safeInsets().right;
+    const float declareX = std::min(1074.0f + layout::tableSideShift(), rightEdge - 170.0f - 16.0f);
+    Rectangle r{declareX - 120.0f - 10.0f, 26.0f, 120.0f, 48.0f};
+    rounded(r, 12.0f, Color{5, 20, 20, 170});
+    roundedOutline(r, 12.0f, 2.0f, Color{gold().r, gold().g, gold().b, 160});
+    float w = keyW("game_hint", 19);
+    keyText("game_hint", r.x + (r.width - w) * 0.5f, r.y + 14.0f, 19, goldHi());
+    hits.add("btn-hint", Rect{r.x, r.y, r.width, r.height});
 }
 
 void leaveButton(HitMap& hits) {
@@ -406,6 +423,7 @@ void gameplay(const GameplayView& view, HitMap& hits) {
     drawHand(view);
 
     // ---- actions -------------------------------------------------------
+    hintButton(view, hits);
     declareButton(view, hits);
     leaveButton(hits);
 }

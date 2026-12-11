@@ -70,6 +70,11 @@ int chooseDiscardIndex(const std::vector<Card>& hand, int maalRank, int forbidde
 
 int handValue(const std::vector<Card>& hand, int maalRank) { return scoreHand(hand, maalRank); }
 
+int AiPolicy::hintDiscard(const GameSession& view, int seat) const {
+    if (seat < 0 || seat >= view.seatCount()) return -1;
+    return chooseDiscardIndex(view.hand(seat), view.maalRank(), view.pickupCardId());
+}
+
 namespace {
 
 // ---------------------------------------------------------------- Default --

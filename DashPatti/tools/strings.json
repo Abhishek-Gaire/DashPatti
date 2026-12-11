@@ -209,7 +209,8 @@
     "resume_invalid": "That save is not a match snapshot.",
     "set_name_label": "Your name",
     "set_name_sub": "Shown to other players",
-    "set_name_ph": "Player"
+    "set_name_ph": "Player",
+    "game_hint": "Hint"
   },
   "ne": {
     "app_title": "दस पत्ती - DashPatti",
@@ -421,6 +422,7 @@
     "resume_invalid": "त्यो बचाव म्याच स्न्यापस्ट छैन।",
     "set_name_label": "तपाईंको नाम",
     "set_name_sub": "अरू खेलाडीलाई देखाइन्छ",
-    "set_name_ph": "खेलाडी"
+    "set_name_ph": "खेलाडी",
+    "game_hint": "सङ्केत"
   }
 }

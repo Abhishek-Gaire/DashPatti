@@ -33,6 +33,10 @@ public:
         out.clear();
     }
     virtual void restoreState(const std::vector<std::string>&) {}
+    // Hint support: the index of the card the discard heuristic would throw.
+    // Must never consume the policy's RNG stream - a hint cannot change how
+    // the AI plays afterwards.
+    virtual int hintDiscard(const GameSession& view, int seat) const;
 };
 
 // std::mt19937_64 round-trips through its stream operators as plain text

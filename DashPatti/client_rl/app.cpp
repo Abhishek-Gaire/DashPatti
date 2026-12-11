@@ -2703,6 +2703,8 @@ void App::drawGameplay() {
     view.canDraw = state_.phase == Phase::AwaitDraw;
     view.canPickDiscard = state_.phase == Phase::AwaitDraw && !state_.discardPile.empty();
     view.showDeclareHint = state_.canDeclare;
+    view.canHint = state_.ourTurn() && state_.phase == Phase::AwaitDiscard;
+    view.hintCard = state_.hintIndex;
     view.message = state_.message;
     if (dragActive_) {
         Vector2 mouse = uiMouse();
@@ -3497,6 +3499,13 @@ void App::onClick(const std::string& id) {
         cmd.type = "draw";
         cmd.seat = state_.localSeat;
         cmd.fromDiscard = true;
+        sendCommand(cmd);
+        return;
+    }
+    if (id == "btn-hint") {
+        Command cmd;
+        cmd.type = "hint";
+        cmd.seat = state_.localSeat;
         sendCommand(cmd);
         return;
     }

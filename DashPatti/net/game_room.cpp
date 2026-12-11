@@ -253,6 +253,31 @@ void GameRoom::handle(const Command& cmd) {
         endRound();
         return;
     }
+    if (cmd.type == "hint") {
+        // Private advice for the seat that owns the turn: the index of the
+        // card the discard heuristic would throw.  Only with 11 cards, and
+        // only ever sent back to the asking seat.
+        const int handSize = cmd.seat >= 0 && cmd.seat < session_.seatCount()
+                                 ? static_cast<int>(session_.hand(cmd.seat).size())
+                                 : 0;
+        if (roundEnded_ || matchEnded_ || cmd.seat != session_.currentSeat() ||
+            handSize != kCardsPerHand + 1 ||
+            cmd.seat >= static_cast<int>(policies_.size())) {
+            Event ev;
+            ev.type = "error";
+            ev.text = "no hint right now";
+            emit(ev, cmd.seat);
+            return;
+        }
+        const int idx =
+            policies_[static_cast<size_t>(cmd.seat)]->hintDiscard(session_, cmd.seat);
+        Event ev;
+        ev.type = "hint";
+        ev.seat = cmd.seat;
+        ev.number = idx;
+        emit(ev, cmd.seat);
+        return;
+    }
     if (cmd.type == "goto_scene" || cmd.type == "set_setting" || cmd.type == "reset_settings" ||
         cmd.type == "reset_stats" || cmd.type == "new_match" || cmd.type == "confirm_leave") {
         // Navigation and settings are handled by the client; the room only

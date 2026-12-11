@@ -37,6 +37,7 @@ struct ClientState {
     bool canDeclare = false;
     std::vector<MeldPlan> plans;
     int selected = -1;
+    int hintIndex = -1;  // card the host's hint event pointed at (-1 = none)
 
     // Seconds since our current turn was announced (turn_start): drives the
     // informational countdown while the local seat is to draw or discard.
