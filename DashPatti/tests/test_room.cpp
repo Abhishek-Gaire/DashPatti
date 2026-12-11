@@ -540,6 +540,44 @@ TEST_CASE("room: a human action inside the timeout keeps the turn") {
     CHECK(r0.find("card_discarded") == nullptr);
 }
 
+TEST_CASE("room: play continues in round 2 after next_round") {
+    GameRoom room;
+    std::vector<SeatConfig> seats;
+    seats.push_back(SeatConfig{false, AiLevel::Default});
+    seats.push_back(SeatConfig{false, AiLevel::Default});
+    room.setSeats(seats);
+    room.setHostSeat(0);
+    Recorder r0, r1;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [&](const Event& ev) { r1(ev); });
+    submitStartMatch(room);
+
+    auto countType = [](const Recorder& r, const char* type) {
+        int n = 0;
+        for (const Event& e : r.events)
+            if (e.type == type) ++n;
+        return n;
+    };
+
+    // AI vs AI: drive until round 1 ends.
+    for (int i = 0; i < 2000 && r0.find("round_over") == nullptr; ++i) room.update(0.5f);
+    REQUIRE(r0.find("round_over") != nullptr);
+
+    const int drawnBefore = countType(r0, "card_drawn");
+    Command nr;
+    nr.type = "next_round";
+    nr.seat = 0;
+    room.submit(nr);
+    room.pump();
+    REQUIRE(room.session().roundNo() == 2);
+
+    // update() must keep driving the new round. Regression: startRound
+    // left roundEnded_ set after next_round, freezing every later round.
+    for (int i = 0; i < 200 && countType(r0, "card_drawn") == drawnBefore; ++i)
+        room.update(0.5f);
+    CHECK(countType(r0, "card_drawn") > drawnBefore);
+}
+
 TEST_CASE("room: player names are sanitized") {
     CHECK(sanitizePlayerName("") == "");
     CHECK(sanitizePlayerName("   ") == "");

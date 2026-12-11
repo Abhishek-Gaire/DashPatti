@@ -103,14 +103,20 @@ void roundedOutline(Rectangle r, float radiusPx, float thick, Color edge) {
 }
 
 // A soft golden halo around a rectangle (the CSS box-shadow glow).
+// Many thin, tightly packed outlines with a quadratic falloff read as one
+// continuous haze (the old six 3.5px-spaced bands showed as rings), and a
+// slow breathing pulse says "you can act on this".
 void glow(Rectangle r, float radiusPx) {
-    for (int i = 6; i >= 1; --i) {
-        float e = static_cast<float>(i) * 3.5f;
+    const float pulse = 0.75f + 0.25f * std::sin(static_cast<float>(GetTime()) * 2.6f);
+    const int steps = 12;
+    for (int i = steps; i >= 1; --i) {
+        const float e = static_cast<float>(i) * 1.4f;
+        const float f = 1.0f - static_cast<float>(i) / static_cast<float>(steps + 1);
         Rectangle g{r.x - e, r.y - e, r.width + 2.0f * e, r.height + 2.0f * e};
-        unsigned char a = static_cast<unsigned char>(52 / i);
-        roundedOutline(g, radiusPx + e, 2.0f, Color{gold().r, gold().g, gold().b, a});
+        const unsigned char a = static_cast<unsigned char>(70.0f * f * f * pulse);
+        roundedOutline(g, radiusPx + e, 1.6f, Color{gold().r, gold().g, gold().b, a});
     }
-    roundedOutline(r, radiusPx, 3.0f, gold());
+    roundedOutline(r, radiusPx, 2.0f, goldHi());
 }
 
 void drawTableBackground() {

@@ -81,17 +81,10 @@ void plate(const SeatView& s, float x, float y) {
     const float h = 46.0f;
     Rectangle r{x, y, w, h};
 
-    if (s.turn) {
-        for (int i = 5; i >= 1; --i) {
-            float e = static_cast<float>(i) * 2.0f;
-            roundedOutline(Rectangle{x - e, y - e, w + 2.0f * e, h + 2.0f * e}, 23.0f + e, 2.0f,
-                           Color{gold().r, gold().g, gold().b,
-                                 static_cast<unsigned char>(30 + (5 - i) * 12)});
-        }
-    }
-    rounded(r, 23.0f, Color{5, 20, 20, 190});
-    roundedOutline(r, 23.0f, s.turn ? 2.0f : 1.0f,
-                   s.turn ? gold() : Color{gold().r, gold().g, gold().b, 90});
+    if (s.turn) glow(r, 23.0f);
+    rounded(r, 23.0f, s.turn ? Color{14, 46, 44, 225} : Color{5, 20, 20, 190});
+    roundedOutline(r, 23.0f, s.turn ? 1.5f : 1.0f,
+                   s.turn ? goldHi() : Color{gold().r, gold().g, gold().b, 90});
 
     // avatar
     Vector2 av{x + 5.0f + 17.0f, y + h * 0.5f};
@@ -181,7 +174,30 @@ void discardPile(const GameplayView& v, HitMap& hits) {
     const float x0 = 648.0f, y0 = 300.0f;
     Rectangle pile{x0, y0, 104.0f, 148.0f};
     if (!v.discard || v.discard->empty()) {
-        roundedOutline(pile, 6.0f, 1.0f, Color{gold().r, gold().g, gold().b, 70});
+        // a dashed card-shaped slot with its name, so it reads as "drop here"
+        const Color c{gold().r, gold().g, gold().b, 85};
+        rounded(pile, 8.0f, Color{0, 0, 0, 40});
+        const float rad = 8.0f;
+        for (float x = pile.x + rad; x < pile.x + pile.width - rad; x += 10.0f) {
+            const float len = std::min(5.0f, pile.x + pile.width - rad - x);
+            DrawLineEx(Vector2{x, pile.y}, Vector2{x + len, pile.y}, 1.5f, c);
+            DrawLineEx(Vector2{x, pile.y + pile.height}, Vector2{x + len, pile.y + pile.height}, 1.5f, c);
+        }
+        for (float y = pile.y + rad; y < pile.y + pile.height - rad; y += 10.0f) {
+            const float len = std::min(5.0f, pile.y + pile.height - rad - y);
+            DrawLineEx(Vector2{pile.x, y}, Vector2{pile.x, y + len}, 1.5f, c);
+            DrawLineEx(Vector2{pile.x + pile.width, y}, Vector2{pile.x + pile.width, y + len}, 1.5f, c);
+        }
+        const Vector2 corners[4] = {{pile.x + rad, pile.y + rad},
+                                    {pile.x + pile.width - rad, pile.y + rad},
+                                    {pile.x + pile.width - rad, pile.y + pile.height - rad},
+                                    {pile.x + rad, pile.y + pile.height - rad}};
+        for (int k = 0; k < 4; ++k) {
+            const float a0 = 180.0f + 90.0f * static_cast<float>(k);
+            DrawRing(corners[k], rad - 0.75f, rad + 0.75f, a0 + 20.0f, a0 + 70.0f, 6, c);
+        }
+        keyCenter("game_discard", pile.x + pile.width * 0.5f, pile.y + pile.height * 0.5f - 8.0f,
+                  14, Color{cream().r, cream().g, cream().b, 110});
         return;
     }
 
@@ -263,15 +279,30 @@ void drawHand(const GameplayView& v) {
 void prompt(const GameplayView& v) {
     std::string key = v.spectating ? "spectating"
                                      : (v.yourTurn ? "game_your_turn" : "game_waiting");
-    float w = keyW(key, 18);
-    float x = 640.0f - w * 0.5f;
-    keyText(key, x + 1.0f, 198.0f, 18, Color{0, 0, 0, 160});
-    keyText(key, x, 196.0f, 18, cream());
+    // A pill under the north fan: gold-edged with a live dot on your turn,
+    // quiet otherwise, so "is it me?" is answered at a glance.
+    const bool mineNow = v.yourTurn && !v.spectating;
+    float w = keyW(key, 17);
+    const float dotW = mineNow ? 16.0f : 0.0f;
+    Rectangle pill{640.0f - (w + dotW + 36.0f) * 0.5f, 188.0f, w + dotW + 36.0f, 32.0f};
+    rounded(pill, 16.0f, mineNow ? Color{14, 46, 44, 230} : Color{5, 20, 20, 170});
+    roundedOutline(pill, 16.0f, 1.0f,
+                   mineNow ? goldHi() : Color{gold().r, gold().g, gold().b, 80});
+    float x = pill.x + 18.0f;
+    if (mineNow) {
+        const float pulse = 0.6f + 0.4f * std::sin(static_cast<float>(GetTime()) * 3.0f);
+        const Vector2 dc{x + 4.0f, pill.y + 16.0f};
+        DrawCircleV(dc, 8.0f * pulse, Color{ok().r, ok().g, ok().b,
+                                           static_cast<unsigned char>(60.0f * (1.0f - pulse) + 10.0f)});
+        DrawCircleV(dc, 4.0f, ok());
+        x += dotW;
+    }
+    keyText(key, x, pill.y + 6.0f, 17, mineNow ? goldHi() : Color{cream().r, cream().g, cream().b, 200});
 
     // Idle-turn countdown (10 Mahra #2): the last 10 s before the host's AI
     // finishes our turn.  Informational only - the host enforces it.
     if (v.yourTurn && v.turnRemaining > 0.0f && v.turnRemaining <= 10.0f) {
-        const float cx = 640.0f + w * 0.5f + 30.0f;
+        const float cx = pill.x + pill.width + 22.0f;
         const float cy = 196.0f + 9.0f;
         const float frac = std::min(1.0f, v.turnRemaining / 10.0f);
         const Color ring = v.turnRemaining < 4.0f ? Color{226, 106, 106, 255} : gold();
@@ -282,7 +313,7 @@ void prompt(const GameplayView& v) {
         text(secs, cx + 16.0f, cy - 8.0f, 15, ring);
     }
 
-    float y = 222.0f;
+    float y = 228.0f;
     if (v.showDeclareHint) {
         keyCenter("game_you_can_declare", 640.0f, y, 16, ok());
         y += 24.0f;
@@ -299,12 +330,21 @@ void declareButton(const GameplayView& v, HitMap& hits) {
     const float rightEdge = canvas.x + canvas.width - layout::safeInsets().right;
     const float x = std::min(1074.0f + layout::tableSideShift(), rightEdge - 170.0f - 16.0f);
     Rectangle r{x, 26.0f, 170.0f, 48.0f};
-    Color fill = v.canDeclare ? gold() : Color{gold().r, gold().g, gold().b, 110};
-    rounded(r, 12.0f, fill);
-    roundedOutline(r, 12.0f, 2.0f, v.canDeclare ? Color{246, 220, 160, 255} : Color{gold().r, gold().g, gold().b, 120});
+    if (v.canDeclare) {
+        // the one moment worth shouting about: solid gold, breathing halo
+        glow(r, 12.0f);
+        rounded(r, 12.0f, mix(gold(), goldHi(), 0.4f));
+        DrawRectangleRec(Rectangle{r.x + 12.0f, r.y + 1.0f, r.width - 24.0f, 1.0f},
+                         Color{255, 255, 255, 140});  // top sheen, like PLAY
+        roundedOutline(r, 12.0f, 1.0f, Color{255, 240, 200, 255});
+    } else {
+        // disabled reads as a quiet outline, not as a muddy gold slab
+        rounded(r, 12.0f, Color{5, 20, 20, 150});
+        roundedOutline(r, 12.0f, 1.0f, Color{gold().r, gold().g, gold().b, 70});
+    }
     float w = keyW("game_declare", 19);
     keyText("game_declare", r.x + (r.width - w) * 0.5f, r.y + 14.0f, 19,
-            v.canDeclare ? ink() : Color{ink().r, ink().g, ink().b, 140});
+            v.canDeclare ? ink() : Color{cream().r, cream().g, cream().b, 95});
     if (v.canDeclare) hits.add("btn-declare", Rect{r.x, r.y, r.width, r.height});
 }
 

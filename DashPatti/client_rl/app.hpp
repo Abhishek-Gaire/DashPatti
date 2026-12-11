@@ -140,6 +140,7 @@ private:
     int pendingHostPort_ = 0;                   // --host-port CLI
     std::string pendingJoin_;                   // --join CLI
     bool mpOpen_ = false;                       // Home multiplayer overlay
+    float mpOpenAt_ = 0.0f;                     // GetTime() when it opened (pop-in)
     // Player name (Settings) and the names learned for each seat.
     std::string nameText_;
     bool nameFocus_ = false;

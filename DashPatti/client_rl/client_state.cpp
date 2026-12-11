@@ -79,6 +79,7 @@ void ClientState::apply(const Event& ev) {
     }
     if (ev.type == "deal") {
         hand.clear();
+        discardPile.clear();
         // A spectator never stores cards, even if a host sent some.
         if (localSeat >= 0) {
             for (const CardInfo& c : ev.cards) hand.push_back(Card{c.rank, c.suit});
@@ -89,6 +90,7 @@ void ClientState::apply(const Event& ev) {
         selected = -1;
         hintIndex = -1;
         justDrawn.clear();
+        phase = Phase::Idle;  // a fresh deal ends any round-over wait
         refreshDeclaration();
         return;
     }

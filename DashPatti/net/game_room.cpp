@@ -366,6 +366,7 @@ void GameRoom::startMatch(const Command& cmd) {
 }
 
 void GameRoom::startRound() {
+    roundEnded_ = false;  // next_round reaches here with it still set
     Event base;
     base.type = "deal";
     base.number = session_.roundNo();
