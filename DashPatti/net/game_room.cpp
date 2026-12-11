@@ -160,6 +160,7 @@ void GameRoom::handle(const Command& cmd) {
             emit(ev, cmd.seat);
             return;
         }
+        resetTurnIdle();  // the human is back: restart the idle clock
         Event ev;
         ev.type = "card_drawn";
         ev.seat = cmd.seat;
@@ -198,6 +199,7 @@ void GameRoom::handle(const Command& cmd) {
             emit(ev, cmd.seat);
             return;
         }
+        resetTurnIdle();
         Event ev;
         ev.type = "card_discarded";
         ev.seat = cmd.seat;
@@ -222,6 +224,7 @@ void GameRoom::handle(const Command& cmd) {
             emit(ev, cmd.seat);
             return;
         }
+        resetTurnIdle();
         Event ev;
         ev.type = "declared";
         ev.seat = cmd.seat;
@@ -292,6 +295,8 @@ void GameRoom::startMatch(const Command& cmd) {
     started_ = true;
     roundEnded_ = false;
     matchEnded_ = false;
+    watchedTurnSeat_ = -1;
+    resetTurnIdle();
     for (size_t i = 0; i < seats_.size(); ++i) {
         // Human seats start from the wallet their client reported; AI
         // seats get the session default (their transfers are topped up).
@@ -353,6 +358,8 @@ void GameRoom::startRound() {
     ts.number = session_.currentSeat();
     emitAll(ts);
     aiDelay_ = 0.25f / std::max(0.2f, speed_);
+    watchedTurnSeat_ = -1;
+    resetTurnIdle();
 }
 
 void GameRoom::endRound() {
@@ -422,7 +429,9 @@ void GameRoom::applyAiAction(const AiAction& action, int seat) {
 void GameRoom::runAiIfNeeded() {
     if (!started_ || roundEnded_ || matchEnded_) return;
     int seat = session_.currentSeat();
-    if (isHuman(seat)) return;  // human seats are driven by their commands
+    // Human seats are driven by their commands - except a turn the idle
+    // timeout handed over (timeoutSeat_); that one is played by the AI.
+    if (isHuman(seat) && timeoutSeat_ != seat) return;
     if (seat < 0 || seat >= static_cast<int>(policies_.size())) return;
     AiAction action = policies_[static_cast<size_t>(seat)]->chooseAction(session_, seat);
     applyAiAction(action, seat);
@@ -430,6 +439,23 @@ void GameRoom::runAiIfNeeded() {
 
 void GameRoom::update(float dt) {
     if (!started_ || roundEnded_ || matchEnded_) return;
+
+    // Human turn timeout (10 Mahra #2): a connected human who does nothing
+    // must not stall the match.  After humanTurnTimeout_ seconds the AI
+    // finishes that turn; the seat stays human for the turns after it.
+    const int turnSeat = session_.currentSeat();
+    if (turnSeat != watchedTurnSeat_) {
+        watchedTurnSeat_ = turnSeat;
+        resetTurnIdle();
+    }
+    if (humanTurnTimeout_ > 0.0f && isHuman(turnSeat)) {
+        turnIdle_ += dt;
+        if (turnIdle_ >= humanTurnTimeout_ && timeoutSeat_ != turnSeat) {
+            timeoutSeat_ = turnSeat;
+            aiDelay_ = 0.0f;  // hand the idle turn to the AI now
+        }
+    }
+
     aiDelay_ -= dt;
     if (aiDelay_ > 0.0f) return;
     runAiIfNeeded();
@@ -444,6 +470,17 @@ void GameRoom::update(float dt) {
     ts.number = session_.currentSeat();
     emitAll(ts);
     flushDirty();
+}
+
+void GameRoom::setHumanTurnTimeout(float seconds) {
+    humanTurnTimeout_ = std::max(0.0f, seconds);
+    watchedTurnSeat_ = -1;
+    resetTurnIdle();
+}
+
+void GameRoom::resetTurnIdle() {
+    turnIdle_ = 0.0f;
+    timeoutSeat_ = -2;
 }
 
 // ------------------------------------------------------------ snapshot

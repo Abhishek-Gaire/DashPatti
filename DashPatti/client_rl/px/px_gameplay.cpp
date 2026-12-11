@@ -264,6 +264,20 @@ void prompt(const GameplayView& v) {
     keyText(key, x + 1.0f, 198.0f, 18, Color{0, 0, 0, 160});
     keyText(key, x, 196.0f, 18, cream());
 
+    // Idle-turn countdown (10 Mahra #2): the last 10 s before the host's AI
+    // finishes our turn.  Informational only - the host enforces it.
+    if (v.yourTurn && v.turnRemaining > 0.0f && v.turnRemaining <= 10.0f) {
+        const float cx = 640.0f + w * 0.5f + 30.0f;
+        const float cy = 196.0f + 9.0f;
+        const float frac = std::min(1.0f, v.turnRemaining / 10.0f);
+        const Color ring = v.turnRemaining < 4.0f ? Color{226, 106, 106, 255} : gold();
+        DrawRing(Vector2{cx, cy}, 8.0f, 10.5f, 0.0f, 360.0f, 32, Color{0, 0, 0, 90});
+        DrawRing(Vector2{cx, cy}, 8.0f, 10.5f, -90.0f, -90.0f + 360.0f * frac, 32, ring);
+        const std::string secs =
+            std::to_string(static_cast<int>(std::ceil(v.turnRemaining))) + "s";
+        text(secs, cx + 16.0f, cy - 8.0f, 15, ring);
+    }
+
     float y = 222.0f;
     if (v.showDeclareHint) {
         keyCenter("game_you_can_declare", 640.0f, y, 16, ok());

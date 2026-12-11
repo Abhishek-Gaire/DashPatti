@@ -38,6 +38,7 @@ void ClientState::reset() {
     canDeclare = false;
     plans.clear();
     selected = -1;
+    turnElapsed = 0.0f;
     message.clear();
     messageTimer = 0.0f;
     roundWinner = -1;
@@ -94,7 +95,11 @@ void ClientState::apply(const Event& ev) {
     }
     if (ev.type == "turn_start") {
         if (phase == Phase::AwaitRoundNext || phase == Phase::MatchOver) return;
+        // The room re-emits turn_start while a turn waits: only a real turn
+        // change (or the first announcement) restarts the idle clock.
+        const bool newTurn = ev.number != currentSeat || phase == Phase::Idle;
         currentSeat = ev.number;
+        if (newTurn) turnElapsed = 0.0f;
         if (currentSeat == localSeat) {
             phase = (static_cast<int>(hand.size()) == kCardsPerHand) ? Phase::AwaitDraw : Phase::AwaitDiscard;
         } else {
@@ -239,6 +244,8 @@ void ClientState::tick(float dt) {
         messageTimer -= dt;
         if (messageTimer <= 0.0f) message.clear();
     }
+    if (ourTurn() && (phase == Phase::AwaitDraw || phase == Phase::AwaitDiscard))
+        turnElapsed += dt;
 }
 
 }  // namespace dash

@@ -73,6 +73,11 @@ public:
     int aiPlayouts() const { return aiPlayouts_; }
     void setAnimationSpeed(float s) { speed_ = s; }
     float animationSpeed() const { return speed_; }
+    // Human turn timeout (10 Mahra #2): after this many seconds an idle
+    // human turn is finished by the AI.  The seat stays human for later
+    // turns.  0 disables the timeout.
+    void setHumanTurnTimeout(float seconds);
+    float humanTurnTimeout() const { return humanTurnTimeout_; }
     void setVerbose(bool v) { verbose_ = v; }
     // Wallet applied to a seat's session player at match start (-1 = unset,
     // the session default is used). Thread-safe: may be called from the
@@ -105,6 +110,7 @@ private:
     void runAiIfNeeded();
     void applyAiAction(const AiAction& action, int seat);
     bool isHuman(int seat) const;
+    void resetTurnIdle();
 
     GameSession session_;
     std::vector<SeatConfig> seats_;
@@ -125,6 +131,10 @@ private:
     std::vector<int> seatCoins_;  // per-seat starting wallets, -1 = unset
     int hostSeat_ = 0;
     float aiDelay_ = 0.0f;
+    float humanTurnTimeout_ = 20.0f;  // 0 = disabled
+    float turnIdle_ = 0.0f;           // seconds the watched turn has waited
+    int watchedTurnSeat_ = -1;        // seat turnIdle_ belongs to
+    int timeoutSeat_ = -2;            // seat whose turn the AI is finishing
     uint64_t seed_ = 0;
     SnapshotStore snapshotStore_;
 };

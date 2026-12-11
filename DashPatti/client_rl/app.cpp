@@ -2641,6 +2641,11 @@ void App::drawGameplay() {
     view.faceUp = state_.faceUp ? &*state_.faceUp : nullptr;
     view.discard = &state_.discardPile;
     view.yourTurn = state_.ourTurn();
+    view.turnRemaining =
+        (state_.ourTurn() &&
+         (state_.phase == Phase::AwaitDraw || state_.phase == Phase::AwaitDiscard))
+            ? std::max(0.0f, kHumanTurnTimeout - state_.turnElapsed)
+            : -1.0f;
     view.canDeclare = state_.canDeclare && state_.phase == Phase::AwaitDiscard;
     view.canDraw = state_.phase == Phase::AwaitDraw;
     view.canPickDiscard = state_.phase == Phase::AwaitDraw && !state_.discardPile.empty();

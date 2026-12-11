@@ -11,6 +11,11 @@ namespace dash {
 
 enum class Phase { Idle, AwaitDraw, AwaitDiscard, AwaitRoundNext, RoundOver, MatchOver };
 
+// The host room's human turn timeout (GameRoom::setHumanTurnTimeout default).
+// The countdown is informational: both sides measure from turn_start and the
+// host is authoritative.
+inline constexpr float kHumanTurnTimeout = 20.0f;
+
 // The client's mirror of the room state.  It only ever holds the local
 // seat's own cards - the other seats are counts.
 struct ClientState {
@@ -32,6 +37,10 @@ struct ClientState {
     bool canDeclare = false;
     std::vector<MeldPlan> plans;
     int selected = -1;
+
+    // Seconds since our current turn was announced (turn_start): drives the
+    // informational countdown while the local seat is to draw or discard.
+    float turnElapsed = 0.0f;
 
     std::string message;
     float messageTimer = 0.0f;

@@ -441,3 +441,67 @@ TEST_CASE("room: snapshot is written to the store path") {
     json::Value v2;
     CHECK_FALSE(store2.load(v2));
 }
+
+TEST_CASE("room: an idle human turn is finished by the ai after the timeout") {
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    Recorder r0, r1;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [&](const Event& ev) { r1(ev); });
+    room.setHumanTurnTimeout(0.5f);
+    CHECK(room.humanTurnTimeout() == doctest::Approx(0.5f));
+    submitStartMatch(room);
+    REQUIRE(room.session().currentSeat() == 0);
+
+    // Below the timeout nothing happens: the human is still deciding.
+    for (int i = 0; i < 5; ++i) room.update(0.05f);  // 0.25 s
+    CHECK(r0.find("card_drawn") == nullptr);
+    CHECK(room.session().hand(0).size() == 10);
+
+    // Past the timeout the AI draws for the idle seat...
+    for (int i = 0; i < 8; ++i) room.update(0.05f);  // 0.65 s total
+    REQUIRE(r0.find("card_drawn") != nullptr);
+    // ... and discards, so the turn moves on.
+    for (int i = 0; i < 12; ++i) room.update(0.05f);
+    REQUIRE(r0.find("card_discarded") != nullptr);
+    CHECK(room.session().hand(0).size() == 10);
+    // Only the turn was handed over: the seat is still human.
+    CHECK(room.seatHuman(0));
+}
+
+TEST_CASE("room: the human turn timeout can be disabled") {
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    Recorder r0;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [](const Event&) {});
+    room.setHumanTurnTimeout(0.0f);
+    submitStartMatch(room);
+    REQUIRE(room.session().currentSeat() == 0);
+    for (int i = 0; i < 100; ++i) room.update(0.1f);  // 10 s
+    CHECK(r0.find("card_drawn") == nullptr);
+    CHECK(room.session().hand(0).size() == 10);
+    CHECK(room.session().currentSeat() == 0);
+}
+
+TEST_CASE("room: a human action inside the timeout keeps the turn") {
+    GameRoom room;
+    room.setSeats(twoSeatConfig());
+    Recorder r0;
+    room.setHandler(0, [&](const Event& ev) { r0(ev); });
+    room.setHandler(1, [](const Event&) {});
+    room.setHumanTurnTimeout(0.5f);
+    submitStartMatch(room);
+    REQUIRE(room.session().currentSeat() == 0);
+
+    for (int i = 0; i < 6; ++i) room.update(0.05f);  // 0.3 s
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    room.submit(draw);
+    room.pump();
+    REQUIRE(room.session().hand(0).size() == 11);
+    // The clock restarted on the accepted command: no AI discard yet.
+    for (int i = 0; i < 5; ++i) room.update(0.05f);  // 0.25 s more
+    CHECK(r0.find("card_discarded") == nullptr);
+}

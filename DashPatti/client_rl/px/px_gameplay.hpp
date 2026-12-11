@@ -43,6 +43,9 @@ struct GameplayView {
     bool canDraw = false;
     bool canPickDiscard = false;
     bool showDeclareHint = false;
+    // Seconds left before the host's idle-turn AI takes over; < 0 hides the
+    // countdown (not our turn, or the timeout is disabled).
+    float turnRemaining = -1.0f;
     std::string message;
 
     int draggingCard = -1;  // hand index that follows the pointer
