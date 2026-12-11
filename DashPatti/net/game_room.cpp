@@ -82,11 +82,40 @@ void GameRoom::pump() {
         pending.pop_front();
         handle(cmd);
     }
+    flushDirty();
     deliver();
+}
+
+void GameRoom::setDirty() { dirty_ = true; }
+
+void GameRoom::flushDirty() {
+    if (dirty_) {
+        maybeSaveSnapshot();
+        dirty_ = false;
+    }
+}
+
+void GameRoom::clearSnapshot() {
+    snapshotStore_.clear();
+}
+
+// Save the current room state when the queue drained with pending changes;
+// a match that is over (or not started) leaves no snapshot behind.
+void GameRoom::maybeSaveSnapshot() {
+    if (started_ && !matchEnded_) {
+        if (!snapshotStore_.path().empty()) snapshotStore_.save(snapshotValue());
+    } else {
+        snapshotStore_.clear();
+    }
 }
 
 void GameRoom::handle(const Command& cmd) {
     if (verbose_) printf("CMD %s\n", cmd.type.c_str());
+    // Mutating commands (including the AI actions routed through
+    // applyAiAction) dirty the snapshot state.
+    if (cmd.type == "draw" || cmd.type == "discard" || cmd.type == "declare" ||
+        cmd.type == "next_round")
+        setDirty();
 
     if (cmd.type == "start_match") {
         if (cmd.seat != hostSeat_) {
@@ -245,6 +274,8 @@ void GameRoom::handle(const Command& cmd) {
 }
 
 void GameRoom::startMatch(const Command& cmd) {
+    // A new match starts clean: no snapshot of the previous match is kept.
+    clearSnapshot();
     seed_ = static_cast<uint64_t>(cmd.number);
     std::vector<int> levels;
     for (const SeatConfig& sc : seats_) levels.push_back(sc.level == AiLevel::MonteCarlo ? 1 : 0);
@@ -338,6 +369,7 @@ void GameRoom::endRound() {
 
 void GameRoom::endMatch() {
     matchEnded_ = true;
+    clearSnapshot();  // a finished match has no resume
     auto transfers = session_.finishMatch();
 
     Event ev;
@@ -402,12 +434,128 @@ void GameRoom::update(float dt) {
     if (aiDelay_ > 0.0f) return;
     runAiIfNeeded();
     deliver();
-    if (roundEnded_ || matchEnded_) return;  // the AI just ended the round
+    if (roundEnded_ || matchEnded_) {
+        flushDirty();  // the AI may have ended the round/match
+        return;
+    }
     aiDelay_ = 0.45f / std::max(0.2f, speed_);
     Event ts;
     ts.type = "turn_start";
     ts.number = session_.currentSeat();
     emitAll(ts);
+    flushDirty();
+}
+
+// ------------------------------------------------------------ snapshot
+json::Value GameRoom::snapshotValue() const {
+    json::Object o;
+    o["version"] = json::Value::makeNumber(1);
+    o["started"] = json::Value::makeBool(started_);
+    o["roundEnded"] = json::Value::makeBool(roundEnded_);
+    o["matchEnded"] = json::Value::makeBool(matchEnded_);
+
+    json::Array seats = json::Array{};
+    for (const SeatConfig& sc : seats_) {
+        json::Object so;
+        so["human"] = json::Value::makeBool(sc.human);
+        so["level"] = json::Value::makeNumber(sc.level == AiLevel::MonteCarlo ? 1 : 0);
+        seats.push_back(json::Value::makeObject(so));
+    }
+    o["seats"] = json::Value::makeArray(seats);
+
+    o["stake"] = json::Value::makeNumber(stake_);
+    o["hostSeat"] = json::Value::makeNumber(hostSeat_);
+
+    json::Array seatCoins;
+    for (int c : seatCoins_) seatCoins.push_back(json::Value::makeNumber(c));
+    o["seatCoins"] = json::Value::makeArray(seatCoins);
+
+    json::Array policySeeds;
+    for (uint64_t s : policySeeds_) policySeeds.push_back(uint64Value(s));
+    o["policySeeds"] = json::Value::makeArray(policySeeds);
+
+    json::Array policyRng;
+    for (const std::unique_ptr<AiPolicy>& p : policies_) {
+        std::vector<std::string> texts;
+        p->snapshotState(texts);
+        for (const std::string& t : texts) policyRng.push_back(json::Value::makeString(t));
+    }
+    o["policyRng"] = json::Value::makeArray(policyRng);
+
+    o["session"] = session_.serialize();
+    return json::Value::makeObject(o);
+}
+
+bool GameRoom::restoreSnapshot(const json::Value& v) {
+    if (v.type != json::Value::Type::Object) return false;
+    if (intField(v.get("version"), 0) != 1) return false;
+    const bool started = boolField(v.get("started"), false);
+    const bool roundEnded = boolField(v.get("roundEnded"), false);
+    const bool matchEnded = boolField(v.get("matchEnded"), false);
+    if (roundEnded && matchEnded) return false;
+
+    // seats
+    const json::Array& sa = v.get("seats").asArray();
+    if (sa.size() < 1 || sa.size() > 4) return false;
+    std::vector<SeatConfig> seats;
+    seats.reserve(sa.size());
+    for (size_t i = 0; i < sa.size(); ++i) {
+        const json::Value& s = sa[i];
+        if (s.type != json::Value::Type::Object) return false;
+        SeatConfig sc;
+        sc.human = s.get("human").asBool(false);
+        sc.level = s.get("level").asInt(0) == 1 ? AiLevel::MonteCarlo : AiLevel::Default;
+        seats.push_back(sc);
+    }
+    int stake = intField(v.get("stake"), 0);
+    int hostSeat = intField(v.get("hostSeat"), -1);
+    if (stake < kStakeMin || stake > kStakeMax) return false;
+    if (hostSeat < 0 || hostSeat >= static_cast<int>(seats.size())) return false;
+
+    std::vector<int> seatCoins;
+    for (const json::Value& c : v.get("seatCoins").asArray()) {
+        if (c.type != json::Value::Type::Number) return false;
+        seatCoins.push_back(c.asInt(0));
+    }
+    if (static_cast<int>(seatCoins.size()) > static_cast<int>(seats.size())) return false;
+
+    std::vector<uint64_t> policySeeds;
+    for (const json::Value& s : v.get("policySeeds").asArray()) {
+        uint64_t seed = 0;
+        if (!uint64FromJson(s, seed)) return false;
+        policySeeds.push_back(seed);
+    }
+    std::vector<std::string> policyRng;
+    for (const json::Value& t : v.get("policyRng").asArray())
+        policyRng.push_back(t.asString());
+    if (policySeeds.size() != seats.size() || policyRng.size() != seats.size()) return false;
+
+    // The session is validated on a scratch object first: a corrupt save
+    // must never partially restore the room.
+    GameSession session;
+    if (!session.deserialize(v.get("session"))) return false;
+
+    // commit
+    if (handlers_.size() != seats.size()) {
+        handlers_.assign(seats.size(), Handler());
+        queues_.assign(seats.size(), EventQueue());
+    }
+    seats_ = seats;
+    hostSeat_ = hostSeat;
+    stake_ = std::min(kStakeMax, std::max(kStakeMin, stake));
+    seatCoins_ = seatCoins;
+    policySeeds_ = policySeeds;
+    policies_.clear();
+    for (size_t i = 0; i < seats.size(); ++i) {
+        std::unique_ptr<AiPolicy> pol = makeAi(seats[i].level, policySeeds[i], aiPlayouts_);
+        pol->restoreState({policyRng[static_cast<size_t>(i)]});
+        policies_.push_back(std::move(pol));
+    }
+    session_ = session;
+    started_ = started;
+    roundEnded_ = roundEnded;
+    matchEnded_ = matchEnded;
+    return true;
 }
 
 }  // namespace dash

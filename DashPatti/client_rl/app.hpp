@@ -59,6 +59,10 @@ private:
     void onCardClick(int index);
     void discardCard(int index);
     void startMatch();
+    // Snapshot resume (10 Mahra #15): Home's PLAY becomes a prompt when a
+    // snapshot was found at startup.
+    void resumeGame();
+    void drawResumeModal();
     // Multiplayer (see net_link.hpp): one event sink for every transport,
     // and one command sender routed by mode_.
     void onRoomEvent(const Event& ev);
@@ -93,6 +97,10 @@ private:
     std::string toastText_;                             // bottom toast (settings/stats)
     float toastUntil_ = -1.0f;
     bool dailyBonusPending_ = false;  // granted at startup; toast after the splash
+    // Snapshot resume (10 Mahra #15).
+    bool resumePending_ = false;   // a snapshot.json exists
+    bool resumeOpen_ = false;     // the "Continue / New game" modal is up
+    json::Value resumeSnapshot_;  // the loaded room snapshot
     int walletBeforeMatch_ = 0;                         // coins at startMatch, for the record delta
     bool matchOverPending_ = false;                     // record written when the coins event lands
     int lobbySeats_ = 4;

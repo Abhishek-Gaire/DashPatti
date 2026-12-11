@@ -14,11 +14,14 @@ option(DASHPATTI_BUILD_TESTS "Build the unit tests" ON)
 set(DASHPATTI_ICON_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons")
 
 # core: pure rules, meld validation and AI.  No raylib, no sockets.
+# json_lite.hpp (the dependency-free JSON in net/) is included by the
+# GameSession snapshot (core -> net/json_lite.hpp only for the data type).
 add_library(dashpatti_core STATIC
     core/melds.cpp
     core/game_core.cpp
-    core/ai.cpp)
-target_include_directories(dashpatti_core PUBLIC core ${CMAKE_CURRENT_SOURCE_DIR})
+    core/ai.cpp
+    core/serialize.cpp)
+target_include_directories(dashpatti_core PUBLIC core net ${CMAKE_CURRENT_SOURCE_DIR})
 
 # net: seat routing, the event vocabulary, the stores and the multiplayer
 # transports (TCP/Bluetooth relay, discovery, QR).
@@ -28,6 +31,7 @@ add_library(dashpatti_net STATIC
     net/settings_store.cpp
     net/stats_store.cpp
     net/wire.cpp
+    net/snapshot_store.cpp
     net/tcp_transport.cpp
     net/client_transport.cpp
     net/host_address.cpp)
@@ -46,7 +50,8 @@ target_link_libraries(dashpatti_sim PRIVATE dashpatti_core)
 
 if(DASHPATTI_BUILD_TESTS)
     enable_testing()
-    add_executable(dashpatti_core_tests tests/test_main.cpp tests/test_game_core.cpp)
+    add_executable(dashpatti_core_tests tests/test_main.cpp tests/test_game_core.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/net/json_lite.cpp)
     target_include_directories(dashpatti_core_tests PRIVATE third_party .)
     target_link_libraries(dashpatti_core_tests PRIVATE dashpatti_core)
     add_test(NAME core COMMAND dashpatti_core_tests)

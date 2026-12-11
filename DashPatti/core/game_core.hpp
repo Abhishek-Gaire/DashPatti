@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "card.hpp"
+#include "json_lite.hpp"
 #include "melds.hpp"
 
 namespace dash {
@@ -79,6 +80,13 @@ public:
     // The Monte-Carlo AI reshuffles these so it never peeks.
     std::vector<Card> hiddenCards(int seat) const;
     void shuffleHiddenCards(int seat, uint64_t seed);
+
+    // ---- snapshot (10 Mahra #15) --------------------------------------
+    // All mutable state, for saving an in-progress match and restoring it.
+    json::Value serialize() const;
+    // Restores from a serialize() output.  Returns false (and changes
+    // nothing) on corrupt or incompatible input.
+    bool deserialize(const json::Value& v);
 
 private:
     void setError(const std::string& msg) { lastError_ = msg; }

@@ -5,6 +5,7 @@
 
 #include "net/game_room.hpp"
 #include "net/settings_store.hpp"
+#include "net/snapshot_store.hpp"
 #include "net/stats_store.hpp"
 #include "net/wire.hpp"
 
@@ -331,4 +332,112 @@ TEST_CASE("room: remote human seats are dealt their own cards and not AI-driven"
     REQUIRE(room.session().currentSeat() == 2);
     for (int i = 0; i < 20 && room.session().currentSeat() == 2; ++i) room.update(1.0f);
     CHECK(room.session().currentSeat() != 2);  // AI seat 2 played, turn moved on
+}
+
+namespace {
+
+// A minimal two-seat setup: seat 0 human, seat 1 AI.
+std::vector<SeatConfig> twoSeatConfig() {
+    std::vector<SeatConfig> seats;
+    seats.push_back(SeatConfig{true, AiLevel::Default});
+    seats.push_back(SeatConfig{false, AiLevel::Default});
+    return seats;
+}
+
+void submitStartMatch(GameRoom& room) {
+    Command cmd;
+    cmd.type = "start_match";
+    cmd.seat = 0;
+    cmd.number = 7;
+    room.submit(cmd);
+    room.pump();
+}
+
+}  // namespace
+
+TEST_CASE("room: snapshot save/restore keeps the same next events") {
+    GameRoom a;
+    a.setSeats(twoSeatConfig());
+    Recorder ra, rb;
+    a.setHandler(0, [&](const Event& ev) { ra(ev); });
+    a.setHandler(1, [&](const Event& ev) { rb(ev); });
+
+    submitStartMatch(a);
+    // Seat 0 draws (its hand grows to 11); the turn has not moved yet.
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    a.submit(draw);
+    a.pump();
+    REQUIRE(a.session().hand(0).size() == 11);
+
+    const json::Value snap = a.snapshotValue();
+    REQUIRE(snap.has("version"));
+
+    // A fresh room restores the snapshot.
+    GameRoom b;
+    b.setSeats(twoSeatConfig());
+    Recorder rb2;
+    b.setHandler(0, [&](const Event& ev) { rb2(ev); });
+    b.setHandler(1, [&](const Event& ev) { rb(ev); });
+    REQUIRE(b.restoreSnapshot(snap));
+
+    // The restored session is identical to the live one.
+    CHECK(json::dump(a.session().serialize()) == json::dump(b.session().serialize()));
+
+    // The same next command on both rooms: identical resulting session
+    // and identical public events for it.
+    Command discard;
+    discard.type = "discard";
+    discard.seat = 0;
+    discard.cardIndex = 0;
+    a.submit(discard);
+    b.submit(discard);
+    a.pump();
+    b.pump();
+    CHECK(json::dump(a.session().serialize()) == json::dump(b.session().serialize()));
+    REQUIRE(ra.find("card_discarded") != nullptr);
+    REQUIRE(rb2.find("card_discarded") != nullptr);
+}
+
+TEST_CASE("room: snapshot restore rejects corrupt input") {
+    GameRoom b;
+    b.setSeats(twoSeatConfig());
+    const json::Value bad = json::Value::makeNull();
+    CHECK_FALSE(b.restoreSnapshot(bad));
+    json::Object o;
+    o["version"] = json::Value::makeNumber(99);
+    const json::Value wrongVersion = json::Value::makeObject(o);
+    CHECK_FALSE(b.restoreSnapshot(wrongVersion));
+}
+
+TEST_CASE("room: snapshot is written to the store path") {
+    const std::string path = "test_snapshot.json";
+    GameRoom a;
+    a.setSeats(twoSeatConfig());
+    a.setSnapshotPath(path);
+    Recorder ra, rb;
+    a.setHandler(0, [&](const Event& ev) { ra(ev); });
+    a.setHandler(1, [&](const Event& ev) { rb(ev); });
+
+    submitStartMatch(a);
+    Command draw;
+    draw.type = "draw";
+    draw.seat = 0;
+    a.submit(draw);
+    a.pump();
+
+    SnapshotStore store(path);
+    json::Value v;
+    REQUIRE(store.load(v));
+    GameRoom b;
+    b.setSeats(twoSeatConfig());
+    REQUIRE(b.restoreSnapshot(v));
+    CHECK(json::dump(a.session().serialize()) == json::dump(b.session().serialize()));
+
+    // The store also clears the file.
+    REQUIRE(store.clear());
+    SnapshotStore store2(path);
+    json::Value v2;
+    CHECK_FALSE(store2.load(v2));
 }

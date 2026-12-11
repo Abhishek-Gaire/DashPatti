@@ -26,41 +26,23 @@ std::vector<CardInfo> cardsOf(const json::Value& v) {
     return out;
 }
 
-std::vector<int> intsOf(const json::Value& v) {
-    std::vector<int> out;
-    for (const json::Value& n : v.asArray()) out.push_back(n.asInt(0));
-    return out;
-}
-
-json::Array intsValue(const std::vector<int>& v) {
-    json::Array a;
-    for (int n : v) a.push_back(json::Value::makeNumber(n));
-    return a;
-}
-
-json::Value planValue(const MeldPlan& plan) {
-    json::Object o;
-    o["four"] = json::Value::makeArray(intsValue(plan.four.cards));
-    o["threeA"] = json::Value::makeArray(intsValue(plan.threeA.cards));
-    o["threeB"] = json::Value::makeArray(intsValue(plan.threeB.cards));
-    o["faltu"] = json::Value::makeNumber(plan.faltu);
-    return json::Value::makeObject(o);
-}
-
-MeldPlan planOf(const json::Value& v) {
-    MeldPlan plan;
-    plan.four.cards = intsOf(v.get("four"));
-    plan.threeA.cards = intsOf(v.get("threeA"));
-    plan.threeB.cards = intsOf(v.get("threeB"));
-    plan.faltu = v.get("faltu").asInt(-1);
-    return plan;
-}
-
 json::Value cardValue(int rank, int suit) {
     json::Object o;
     o["rank"] = json::Value::makeNumber(rank);
     o["suit"] = json::Value::makeNumber(suit);
     return json::Value::makeObject(o);
+}
+
+json::Array intListValue(const std::vector<int>& v) {
+    json::Array a;
+    for (int n : v) a.push_back(json::Value::makeNumber(n));
+    return a;
+}
+
+std::vector<int> intListOf(const json::Value& v) {
+    std::vector<int> out;
+    for (const json::Value& n : v.asArray()) out.push_back(n.asInt(0));
+    return out;
 }
 
 }  // namespace
@@ -114,8 +96,8 @@ std::string eventMessage(const Event& ev) {
     json::Array groups;
     for (const auto& g : ev.groups) groups.push_back(cardsValue(g));
     o["groups"] = json::Value::makeArray(groups);
-    o["counts"] = json::Value::makeArray(intsValue(ev.counts));
-    o["seats"] = json::Value::makeArray(intsValue(ev.seats));
+    o["counts"] = json::Value::makeArray(intListValue(ev.counts));
+    o["seats"] = json::Value::makeArray(intListValue(ev.seats));
     json::Array transfers;
     for (const TransferInfo& t : ev.transfers) {
         transfers.push_back(json::Value::makeArray({
@@ -139,8 +121,8 @@ bool parseEventMessage(const std::string& payload, Event& out) {
     out.text2 = root.get("text2").asString();
     out.cards = cardsOf(root.get("cards"));
     for (const json::Value& g : root.get("groups").asArray()) out.groups.push_back(cardsOf(g));
-    out.counts = intsOf(root.get("counts"));
-    out.seats = intsOf(root.get("seats"));
+    out.counts = intListOf(root.get("counts"));
+    out.seats = intListOf(root.get("seats"));
     for (const json::Value& t : root.get("transfers").asArray()) {
         const json::Array& a = t.array ? *t.array : json::Array{};
         if (a.size() >= 3)
@@ -172,7 +154,9 @@ bool parseCommandMessage(const std::string& payload, Command& out) {
     out.fromDiscard = root.get("fromDiscard").asBool(false);
     out.cardIndex = root.get("cardIndex").asInt(-1);
     out.number = root.get("number").asInt(0);
-    out.plan = planOf(root.get("plan"));
+    MeldPlan parsed;
+    if (!planFromJson(root.get("plan"), parsed)) return false;
+    out.plan = parsed;
     return true;
 }
 
@@ -189,7 +173,7 @@ std::string welcomeMessage(int seat, int seatCount, int stake, int hostSeat) {
 std::string seatsMessage(const std::vector<int>& occupied, int seatCount, bool started) {
     json::Object o;
     o["type"] = json::Value::makeString("seats");
-    o["occupied"] = json::Value::makeArray(intsValue(occupied));
+    o["occupied"] = json::Value::makeArray(intListValue(occupied));
     o["seatCount"] = json::Value::makeNumber(seatCount);
     o["started"] = json::Value::makeNumber(started ? 1 : 0);
     return json::dump(json::Value::makeObject(o));

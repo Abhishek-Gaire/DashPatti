@@ -1,6 +1,7 @@
 #include "ai.hpp"
 
 #include <algorithm>
+#include <sstream>
 #include <random>
 
 #include "melds.hpp"
@@ -110,6 +111,14 @@ public:
         return a;
     }
 
+    void snapshotState(std::vector<std::string>& out) const override {
+        out.push_back(rngToText(rng_));
+    }
+
+    void restoreState(const std::vector<std::string>& state) override {
+        if (!state.empty() && rngFromText(state[0], rng_)) return;
+    }
+
 private:
     std::mt19937_64 rng_;
 };
@@ -183,6 +192,14 @@ private:
         return sim;
     }
 
+    void snapshotState(std::vector<std::string>& out) const override {
+        out.push_back(rngToText(rng_));
+    }
+
+    void restoreState(const std::vector<std::string>& state) override {
+        if (!state.empty() && rngFromText(state[0], rng_)) return;
+    }
+
     double winRateAfterDraw(const GameSession& view, int seat, bool fromDiscard) {
         int wins = 0;
         int runs = 0;
@@ -245,6 +262,32 @@ private:
 };
 
 }  // namespace
+
+std::string rngToText(const std::mt19937_64& rng) {
+    std::ostringstream os;
+    os << rng;
+    return os.str();
+}
+
+bool rngFromText(const std::string& text, std::mt19937_64& out) {
+    if (text.empty() || text.size() > 16384) return false;
+    try {
+        std::istringstream is(text);
+        std::mt19937_64 candidate;
+        is >> candidate;
+        if (is.fail()) return false;
+        is >> std::ws;
+        if (!is.eof()) return false;  // trailing junk
+        // Only accept our own canonical form.
+        std::ostringstream os;
+        os << candidate;
+        if (os.str() != text) return false;
+        out = candidate;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 std::unique_ptr<AiPolicy> makeAi(AiLevel lvl, uint64_t seed, int playouts) {
     if (lvl == AiLevel::MonteCarlo) {

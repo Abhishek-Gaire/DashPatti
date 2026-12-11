@@ -11,6 +11,8 @@
 #include "event_queue.hpp"
 #include "game_core.hpp"
 #include "melds.hpp"
+#include "serialize.hpp"
+#include "snapshot_store.hpp"
 
 namespace dash {
 
@@ -42,6 +44,21 @@ public:
 
     void setSeats(const std::vector<SeatConfig>& seats);
     void setHandler(int seat, Handler handler);
+
+    // Snapshot persistence (10 Mahra #15): the room saves itself whenever
+    // the command queue drains with pending changes; an empty path
+    // disables persistence.
+    void setSnapshotPath(const std::string& path) { snapshotStore_.setPath(path); }
+    const SnapshotStore& snapshotStore() const { return snapshotStore_; }
+    // The current room snapshot: room flags, seat configs, stake, host
+    // seat, per-seat wallets, AI policy seeds + RNG state, and the full
+    // session state.
+    json::Value snapshotValue() const;
+    // Restores a snapshot from snapshotValue().  Returns false (and
+    // changes nothing) on corrupt or incompatible input.
+    bool restoreSnapshot(const json::Value& v);
+    // Removes the saved snapshot (if any).
+    void clearSnapshot();
 
     void submit(const Command& cmd);  // enqueue only
     void pump();                     // process the queued commands serially
@@ -79,6 +96,9 @@ private:
     void deliver();  // hand the queued events to the clients, once per frame
     void handle(const Command& cmd);
     void startMatch(const Command& cmd);
+    void flushDirty();
+    void setDirty();
+    void maybeSaveSnapshot();
     void startRound();
     void endRound();
     void endMatch();
@@ -94,6 +114,7 @@ private:
     std::deque<Command> queue_;
     std::vector<std::unique_ptr<AiPolicy>> policies_;
     std::vector<uint64_t> policySeeds_;
+    bool dirty_ = false;
     bool started_ = false;
     bool roundEnded_ = false;
     bool matchEnded_ = false;
@@ -105,6 +126,7 @@ private:
     int hostSeat_ = 0;
     float aiDelay_ = 0.0f;
     uint64_t seed_ = 0;
+    SnapshotStore snapshotStore_;
 };
 
 }  // namespace dash

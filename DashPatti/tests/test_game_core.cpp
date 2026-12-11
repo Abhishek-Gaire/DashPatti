@@ -6,6 +6,7 @@
 #include "core/ai.hpp"
 #include "core/game_core.hpp"
 #include "core/rules.hpp"
+#include "net/json_lite.hpp"
 
 using namespace dash;
 
@@ -24,6 +25,78 @@ void checkConservation(const GameSession& s) {
 }
 
 }  // namespace
+
+TEST_CASE("ai: the policy rng state round-trips") {
+    std::mt19937_64 rng(99);
+    std::string text = rngToText(rng);
+    REQUIRE(text.size() > 100);
+    std::mt19937_64 other;
+    REQUIRE(rngFromText(text, other));
+    uint64_t a = 0, b = 0;
+    for (int i = 0; i < 5; ++i) {
+        a = rng();
+        b = other();
+    }
+    CHECK(a == b);
+}
+
+TEST_CASE("ai: policy snapshot captures the rng text") {
+    std::unique_ptr<AiPolicy> p1 = makeAi(AiLevel::Default, 5, 10);
+    std::vector<std::string> texts;
+    p1->snapshotState(texts);
+    REQUIRE(texts.size() == 1);
+
+    std::unique_ptr<AiPolicy> p2 = makeAi(AiLevel::Default, 5, 10);
+    p2->restoreState(texts);  // must not throw
+    // A corrupt text is rejected, not fatal.
+    std::vector<std::string> bad{std::string("garbage")};
+    p2->restoreState(bad);
+}
+
+TEST_CASE("core: session snapshot round-trips exactly") {
+    GameSession s;
+    s.newMatch(4242, 2, 100);
+    int seat = s.currentSeat();
+    // Play one draw: the hand grows to 11 and the turn has not moved yet,
+    // so the snapshot captures a mid-turn state.
+    REQUIRE(s.draw(seat, DrawSource::Stock));
+    REQUIRE(s.hand(seat).size() == 11);
+    checkConservation(s);
+
+    const json::Value j = s.serialize();
+    GameSession t;
+    REQUIRE(t.deserialize(j));
+    // The round-trip is exact.
+    CHECK(json::dump(t.serialize()) == json::dump(j));
+    // ... and every accessor agrees.
+    CHECK(t.seatCount() == s.seatCount());
+    CHECK(t.currentSeat() == s.currentSeat());
+    CHECK(t.roundNo() == s.roundNo());
+    CHECK(t.maalRank() == s.maalRank());
+    CHECK(t.dealer() == s.dealer());
+    CHECK(t.roundWinner() == s.roundWinner());
+    CHECK(t.stockCount() == s.stockCount());
+    CHECK(t.discardCount() == s.discardCount());
+    CHECK(t.pickupCardId() == s.pickupCardId());
+    CHECK(t.matchOver() == s.matchOver());
+    CHECK(t.stake() == s.stake());
+    CHECK(t.seed() == s.seed());
+    for (int i = 0; i < t.seatCount(); ++i) {
+        CHECK(t.hand(i) == s.hand(i));
+        CHECK(t.player(i).roundWins == s.player(i).roundWins);
+        CHECK(t.player(i).points == s.player(i).points);
+        CHECK(t.player(i).coins == s.player(i).coins);
+    }
+    CHECK(t.winningPlan().four.cards == s.winningPlan().four.cards);
+    CHECK(t.winningPlan().faltu == s.winningPlan().faltu);
+
+    // Corrupt input is rejected.
+    GameSession u;
+    CHECK_FALSE(u.deserialize(json::Value::makeNull()));
+    json::Value wrong = j;
+    wrong = json::Value::makeNull();
+    CHECK_FALSE(u.deserialize(wrong));
+}
 
 TEST_CASE("core: the deal follows the table size") {
     SUBCASE("four players") {

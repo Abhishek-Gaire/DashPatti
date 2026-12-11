@@ -65,6 +65,8 @@ public:
 
     // App -> room. Thread-safe (GameRoom::submit locks its queue).
     void submit(const Command& cmd) { room_.submit(cmd); }
+    // Snapshot persistence (10 Mahra #15) for the hosted room.
+    void setSnapshotPath(const std::string& path) { room_.setSnapshotPath(path); }
     // Host-seat events for the render thread, in arrival order.
     std::vector<Event> drainLocal();
 

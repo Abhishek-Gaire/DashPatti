@@ -20,6 +20,7 @@
 #include "core/rules.hpp"
 #include "net/host_address.hpp"
 #include "net/qr_code.hpp"
+#include "net/snapshot_store.hpp"
 #include "net/wire.hpp"
 #ifdef PLATFORM_ANDROID
 #include "client_rl/android_jni.hpp"
@@ -668,6 +669,20 @@ bool App::init(int argc, char** argv) {
     room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts * settings_.speed)));
     room_.setAnimationSpeed(settings_.speed);
     room_.setHumanCoins(stats_.coins);
+
+    // Snapshot persistence (10 Mahra #15): the room path is kSnapshotFileName
+    // next to the working directory (Android chdir's to the internal data
+    // dir in App::init).  A snapshot found here turns Home's PLAY into a
+    // "Continue previous game / New game" prompt.
+    room_.setSnapshotPath(kSnapshotFileName);
+    {
+        SnapshotStore loader(kSnapshotFileName);
+        json::Value snap;
+        if (loader.load(snap) && snap.has("version") && snap.get("version").asInt(0) == 1) {
+            resumePending_ = true;
+            resumeSnapshot_ = snap;
+        }
+    }
 
     // CLI multiplayer shortcuts (desktop testing / power users).
     if (!pendingJoin_.empty()) {
@@ -1364,6 +1379,9 @@ void App::drawHome() {
         menuItem("btn-join-open", "join", "hintJoin");
         px::button(hits_, "btn-mp-back", px::Rect{540, y + 4.0f, 200, 44}, "back", true, 18);
     }
+
+    // ---- the resume prompt (10 Mahra #15) -------------------------------
+    if (resumeOpen_) drawResumeModal();
 }
 
 // ------------------------------------------------------- shared chrome --
@@ -2898,6 +2916,7 @@ void App::startHosting(bool useBt) {
 #endif
     hostUseBt_ = useBt;
     host_ = std::make_unique<HostLink>();
+    host_->setSnapshotPath(kSnapshotFileName);
     const int playouts = std::max(30, static_cast<int>(kMcPlayouts * settings_.speed));
     host_->start(lobbySeats_, settings_.stake, playouts, settings_.speed, verbose_,
                  stats_.coins, !useBt, hostTcpPort_, useBt);
@@ -3136,7 +3155,14 @@ void App::onClick(const std::string& id) {
     } else {
         sound::play("ui_click");
     }
-    if (id == "btn-start") { scene_ = Scene::Lobby; return; }
+    if (id == "btn-start") {
+        if (resumePending_) {
+            resumeOpen_ = true;  // "Continue previous game / New game"
+            return;
+        }
+        scene_ = Scene::Lobby;
+        return;
+    }
     if (id == "btn-settings") { scene_ = Scene::Settings; return; }
     if (id == "btn-stats") { scene_ = Scene::Stats; statsScroll_ = 0.0f; return; }
     if (id == "btn-howto") { scene_ = Scene::HowTo; howtoScroll_ = 0.0f; return; }
@@ -3167,6 +3193,13 @@ void App::onClick(const std::string& id) {
     // ---- multiplayer entry points -------------------------------------------
     if (id == "btn-multi") { mpOpen_ = true; return; }
     if (id == "btn-mp-back") { mpOpen_ = false; return; }
+    if (id == "btn-resume-continue") { resumeGame(); return; }
+    if (id == "btn-resume-new") {
+        resumePending_ = false;
+        resumeOpen_ = false;
+        startMatch();
+        return;
+    }
     if (id == "btn-host") { mpOpen_ = false; startHosting(false); return; }
     if (id == "btn-bt-host") { mpOpen_ = false; startHosting(true); return; }
     if (id == "btn-join-open") {
@@ -3421,6 +3454,73 @@ void App::onClick(const std::string& id) {
         scene_ = Scene::Home;
         return;
     }
+}
+
+// ---------------------------------------------------------------- resume --
+
+// The "Continue previous game / New game" prompt shown when a snapshot was
+// found at startup (10 Mahra #15).
+void App::drawResumeModal() {
+    DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{0, 0, 0, 140});
+    px::panel(px::Rect{440, 280, 400, 180}, theme::panel(), theme::gold());
+    px::label("resume_title", px::Rect{440, 300, 400, 30}, 24, theme::textMain(),
+              px::Align::Center);
+    px::label("resume_body", px::Rect{440, 336, 400, 24}, 16, theme::textDim(),
+              px::Align::Center);
+    px::button(hits_, "btn-resume-continue", px::Rect{470, 360, 150, 50},
+               "resume_continue", true, 20);
+    px::button(hits_, "btn-resume-new", px::Rect{660, 360, 150, 50},
+               "resume_new", true, 20);
+}
+
+// Restores the saved room and rebuilds the client mirror from the
+// restored session's per-seat catch-up snapshot (net/wire.cpp
+// snapshotValue).  The match continues where it was (or shows MatchOver
+// if it had already ended).
+void App::resumeGame() {
+    if (!room_.restoreSnapshot(resumeSnapshot_)) {
+        showToast(i18n::t("resume_invalid"));
+        resumePending_ = false;
+        resumeOpen_ = false;
+        return;
+    }
+    // The restored room already carries the seat configs; wire the event
+    // handlers for the human seats (local play: the first human seat).
+    std::vector<SeatConfig> seats;
+    const json::Array& sa = resumeSnapshot_.get("seats").asArray();
+    for (const json::Value& s : sa) {
+        SeatConfig sc;
+        sc.human = s.get("human").asBool(false);
+        sc.level = s.get("level").asInt(0) == 1 ? AiLevel::MonteCarlo : AiLevel::Default;
+        seats.push_back(sc);
+    }
+    int localSeat = -1;
+    for (size_t i = 0; i < seats.size(); ++i) {
+        if (seats[i].human) {
+            localSeat = static_cast<int>(i);
+            break;
+        }
+    }
+    if (localSeat < 0) localSeat = 0;
+    for (size_t i = 0; i < seats.size(); ++i) {
+        if (seats[i].human)
+            room_.setHandler(static_cast<int>(i),
+                              [this](const Event& ev) { onRoomEvent(ev); });
+    }
+
+    // Rebuild the client mirror from the restored session's snapshot for
+    // the local seat.
+    const GameSession& sess = room_.session();
+    state_.reset();
+    if (localSeat >= 0 && localSeat < sess.seatCount()) {
+        state_.localSeat = localSeat;
+        const std::string snapText = json::dump(snapshotValue(sess, localSeat));
+        state_.applySnapshot(snapText);
+    }
+    mode_ = NetMode::Local;
+    resumePending_ = false;
+    resumeOpen_ = false;
+    scene_ = state_.matchOver ? Scene::MatchOver : Scene::Gameplay;
 }
 
 }  // namespace dash

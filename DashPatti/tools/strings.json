@@ -201,7 +201,12 @@
     "stats_history": "Last matches",
     "stats_result_win": "win",
     "stats_result_lose": "lose",
-    "stats_result_none": "no winner"
+    "stats_result_none": "no winner",
+    "resume_title": "Continue the previous game?",
+    "resume_body": "The match was saved while you were playing. Continue it, or start a new game.",
+    "resume_continue": "Continue",
+    "resume_new": "New game",
+    "resume_invalid": "That save is not a match snapshot."
   },
   "ne": {
     "app_title": "दस पत्ती - DashPatti",
@@ -405,6 +410,11 @@
     "stats_history": "पछिल्ला खेल",
     "stats_result_win": "जित",
     "stats_result_lose": "हार",
-    "stats_result_none": "विजेता छैन"
+    "stats_result_none": "विजेता छैन",
+    "resume_title": "अर्को खेल जारी राख्ने प्रश्न?",
+    "resume_body": "खेल जाँदा यसरी सुरक्षित गरिएको थियो। त्यसलाई जारी राख्नुहोस् वा नयाँ खेल सुरु गर्नुहोस्।",
+    "resume_continue": "जारी राख्नुहोस्",
+    "resume_new": "नयाँ खेल",
+    "resume_invalid": "त्यो बचाव म्याच स्न्यापस्ट छैन।"
   }
 }

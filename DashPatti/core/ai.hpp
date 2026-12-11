@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <random>
 #include <vector>
 
 #include "game_core.hpp"
@@ -26,7 +27,18 @@ public:
     // Called whenever the seat must act: with 10 cards it must draw, with
     // 11 cards it must declare or discard.
     virtual AiAction chooseAction(const GameSession& view, int seat) = 0;
+    // Snapshot support (#15): the policy's RNG stream is part of the match,
+    // so a restored match continues it exactly.
+    virtual void snapshotState(std::vector<std::string>& out) const {
+        out.clear();
+    }
+    virtual void restoreState(const std::vector<std::string>&) {}
 };
+
+// std::mt19937_64 round-trips through its stream operators as plain text
+// (a few KB of decimal numbers), the same trick the 10 Mahra core uses.
+std::string rngToText(const std::mt19937_64& rng);
+bool rngFromText(const std::string& text, std::mt19937_64& out);
 
 std::unique_ptr<AiPolicy> makeAi(AiLevel lvl, uint64_t seed, int playouts = kMcPlayouts);
 
