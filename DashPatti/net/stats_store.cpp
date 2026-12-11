@@ -37,6 +37,8 @@ bool StatsStore::load(Stats& out) const {
         r.seats = e.get("seats").asInt(0);
         r.coinsDelta = e.get("coins_delta").asInt(0);
         for (const json::Value& v : e.get("tally").asArray()) r.tally.push_back(v.asInt(0));
+        for (const json::Value& v : e.get("roundWinners").asArray())
+            r.roundWinners.push_back(v.asInt(-1));
         s.history.push_back(r);
     }
     // Legacy files have no lifetime counters: derive them from the history
@@ -74,6 +76,9 @@ bool StatsStore::save(const Stats& stats) const {
         json::Array tally;
         for (int v : r.tally) tally.push_back(json::Value::makeNumber(v));
         e["tally"] = json::Value::makeArray(tally);
+        json::Array winners;
+        for (int v : r.roundWinners) winners.push_back(json::Value::makeNumber(v));
+        e["roundWinners"] = json::Value::makeArray(winners);
         hist.push_back(json::Value::makeObject(e));
     }
     o["history"] = json::Value::makeArray(hist);

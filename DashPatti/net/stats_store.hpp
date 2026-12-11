@@ -12,6 +12,8 @@ struct MatchRecord {
     int seats = 0;  // players at the table (0 on legacy records)
     std::vector<int> tally;  // round wins per seat, in seat order
     int coinsDelta = 0;  // wallet change over this match (+won / -paid)
+    std::vector<int> roundWinners;  // winning seat per round, in round order
+                                    // (empty on legacy records / mid-match joins)
 };
 
 // Coins granted once per calendar day when the game is opened (daily

@@ -123,6 +123,8 @@ private:
     json::Value resumeSnapshot_;  // the loaded room snapshot
     int walletBeforeMatch_ = 0;                         // coins at startMatch, for the record delta
     bool matchOverPending_ = false;                     // record written when the coins event lands
+    std::vector<int> matchRoundWinners_;                // this match's round winners, in order
+    int expandedStatsIdx_ = -1;                         // history row expanded on the Stats screen (-1 = none)
     int lobbySeats_ = 4;
 
     // ---- multiplayer -------------------------------------------------------

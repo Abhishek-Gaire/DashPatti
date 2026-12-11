@@ -1767,12 +1767,16 @@ void App::drawStats() {
     // ---- recent-match rows (newest first) -----------------------------------
     struct RowData {
         std::string cells[6];
-        int kind = 0;  // 0 draw, 1 won, 2 lost
+        int kind = 0;          // 0 draw, 1 won, 2 lost
+        int historyIdx = -1;   // index into stats_.history (expansion toggle)
+        std::vector<int> roundWinners;
     };
     std::vector<RowData> rows;
     for (int idx = static_cast<int>(stats_.history.size()) - 1; idx >= 0; --idx) {
         const MatchRecord& r = stats_.history[static_cast<size_t>(idx)];
         RowData rd;
+        rd.historyIdx = idx;
+        rd.roundWinners = r.roundWinners;
         int matchNo = stats_.matches - static_cast<int>(stats_.history.size()) + idx + 1;
         rd.cells[0] = "#" + numberText(std::max(1, matchNo));
         rd.cells[1] = r.seats > 0 ? coinText(r.seats) + " " + i18n::t("st_players")
@@ -1830,7 +1834,20 @@ void App::drawStats() {
         for (float& w : colW) w += extra / 6.0f;
     }
     const float emptyH = 176.0f;
-    float tableH = rows.empty() ? emptyH : headerRowH + rowH * static_cast<float>(rows.size());
+    // A clicked row expands to show its round-by-round winners (10 Mahra #5).
+    const int expandedIdx = (expandedStatsIdx_ >= 0 &&
+                             expandedStatsIdx_ < static_cast<int>(stats_.history.size()))
+                                ? expandedStatsIdx_
+                                : -1;
+    const float detailH = 52.0f;
+    auto blockH = [&](const RowData& rd) {
+        return rowH + (rd.historyIdx == expandedIdx && !rd.roundWinners.empty() ? detailH : 0.0f);
+    };
+    float tableH = emptyH;
+    if (!rows.empty()) {
+        tableH = headerRowH;
+        for (const RowData& rd : rows) tableH += blockH(rd);
+    }
     float resetY = tableTop + tableH + 24.0f;
     float contentH = resetY + 40.0f + 6.0f;
     statsMax_ = std::max(0.0f, contentH - view.height);
@@ -1903,16 +1920,34 @@ void App::drawStats() {
         DrawRectangleRec(Rectangle{boxX + cellPad, tableY + headerRowH,
                                    boxW - 2.0f * cellPad, 1.0f},
                          Color{gold.r, gold.g, gold.b, 70});
+        static const char kSeatDots[4] = {'S', 'W', 'N', 'E'};
+        const Color seatCols[4] = {gold, good, bad, cream};
         size_t rowCount = rows.size();
+        float cursorY = tableY + headerRowH;
         for (size_t i = 0; i < rowCount; ++i) {
-            float ry = tableY + headerRowH + static_cast<float>(i) * rowH;
+            const RowData& rd = rows[i];
+            const float ry = cursorY;
+            const float bh = blockH(rd);
+            const bool expanded = rd.historyIdx == expandedIdx && !rd.roundWinners.empty();
             if (i + 1 < rowCount) {
-                DrawRectangleRec(Rectangle{boxX + cellPad, ry + rowH,
+                DrawRectangleRec(Rectangle{boxX + cellPad, ry + bh,
                                            boxW - 2.0f * cellPad, 1.0f},
                                  Color{gold.r, gold.g, gold.b, 28});
             }
+            if (!rd.roundWinners.empty()) {
+                const Vector2 tc{boxX + 11.0f, ry + rowH * 0.5f};
+                if (expanded) {
+                    DrawTriangle(Vector2{tc.x - 5.0f, tc.y - 3.0f}, Vector2{tc.x + 5.0f, tc.y - 3.0f},
+                                 Vector2{tc.x, tc.y + 4.0f}, gold);
+                } else {
+                    DrawTriangle(Vector2{tc.x - 3.0f, tc.y - 5.0f}, Vector2{tc.x - 3.0f, tc.y + 5.0f},
+                                 Vector2{tc.x + 4.0f, tc.y}, dimCream);
+                }
+                if (ry + bh > view.y && ry < view.y + view.height)
+                    hits_.add("btn-statrow-" + std::to_string(rd.historyIdx),
+                              px::Rect{boxX, ry, boxW, bh});
+            }
             float ty = ry + 13.0f;
-            const RowData& rd = rows[i];
             Color resColor = rd.kind == 1 ? good
                            : rd.kind == 2 ? bad
                                           : Color{cream.r, cream.g, cream.b, 170};
@@ -1926,6 +1961,32 @@ void App::drawStats() {
             i18n::drawRaw(rd.cells[4], colX(4) + dotW, ty + resNudge, 17, resColor);
             float cw = i18n::widthRaw(rd.cells[5], 17);
             i18n::drawRaw(rd.cells[5], coinsRight - cw, ty, 17, resColor);
+
+            if (expanded) {
+                // Round-by-round winners: R1..R4 captions, one seat dot each
+                // (the letter is the seat initial, S/W/N/E in seat order).
+                const float dy = ry + rowH;
+                DrawRectangleRec(Rectangle{boxX + cellPad, dy,
+                                           boxW - 2.0f * cellPad, 1.0f},
+                                 Color{gold.r, gold.g, gold.b, 28});
+                const std::string label = i18n::t("st_round_winners");
+                i18n::drawRaw(label, colX(0), dy + 19.0f, 14, dimCream);
+                float ix = colX(0) + i18n::widthRaw(label, 14) + 28.0f;
+                const int rounds = std::min<int>(static_cast<int>(rd.roundWinners.size()), 4);
+                for (int r = 0; r < rounds; ++r) {
+                    const int seat = rd.roundWinners[static_cast<size_t>(r)] & 3;
+                    const std::string cap = "R" + numberText(r + 1);
+                    i18n::drawRaw(cap, ix, dy + 19.0f, 13, dimCream);
+                    ix += i18n::widthRaw(cap, 13) + 8.0f;
+                    const Vector2 dot{ix + 10.0f, dy + detailH * 0.5f};
+                    DrawCircleV(dot, 10.0f, seatCols[seat]);
+                    DrawCircleLines(static_cast<int>(dot.x), static_cast<int>(dot.y), 10.0f, gold);
+                    drawCentered(std::string(1, kSeatDots[seat]), dot.x, dot.y - 7.0f, 13,
+                                 px::ink());
+                    ix += 20.0f + 24.0f;
+                }
+            }
+            cursorY += bh;
         }
     }
 
@@ -2938,10 +2999,16 @@ void App::onRoomEvent(const Event& ev) {
 
     if (ev.type == "match_start") {
         matchOverPending_ = false;
+        matchRoundWinners_.clear();
         if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt)
             walletBeforeMatch_ = stats_.coins;
         scene_ = Scene::Gameplay;
     }
+    // The exact round sequence for the Stats history record (10 Mahra #5):
+    // a mid-match joiner simply starts collecting from the next round.
+    if (ev.type == "round_over" && me >= 0 && ev.number >= 0 &&
+        static_cast<int>(matchRoundWinners_.size()) < kRoundsPerMatch)
+        matchRoundWinners_.push_back(ev.number);
     if (ev.type == "match_over") {
         scene_ = Scene::MatchOver;
         // A spectator never receives a coins event and must not leave a
@@ -2973,6 +3040,7 @@ void App::onRoomEvent(const Event& ev) {
             rec.coins = stats_.coins;
             rec.seats = state_.seatCount;
             rec.tally = state_.roundWins;
+            rec.roundWinners = matchRoundWinners_;
             rec.coinsDelta = stats_.coins - walletBeforeMatch_;
             if (rec.coinsDelta > 0) stats_.coinsWon += rec.coinsDelta;
             else stats_.coinsLost += -rec.coinsDelta;
@@ -3702,6 +3770,12 @@ void App::onClick(const std::string& id) {
         showToast(i18n::t("set_reset_done"));
         return;
     }
+    if (id.rfind("btn-statrow-", 0) == 0) {
+        const int idx = std::atoi(id.c_str() + 12);
+        if (idx >= 0 && idx < static_cast<int>(stats_.history.size()))
+            expandedStatsIdx_ = expandedStatsIdx_ == idx ? -1 : idx;
+        return;
+    }
     if (id == "btn-stats-reset") { resetStatsModal_ = true; return; }
     if (id == "btn-streset-cancel") { resetStatsModal_ = false; return; }
     if (id == "btn-streset-ok") {
@@ -3713,6 +3787,7 @@ void App::onClick(const std::string& id) {
         stats_.lastDailyClaim = lastDaily;
         statsStore_.reset();
         statsStore_.save(stats_);
+        expandedStatsIdx_ = -1;
         room_.setHumanCoins(1000);
         resetStatsModal_ = false;
         showToast(i18n::t("st_reset_done"));

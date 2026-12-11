@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -160,6 +161,7 @@ TEST_CASE("room: the settings and the stats round-trip") {
     rec.stake = 250;
     rec.roundWins = 2;
     rec.coins = 500;
+    rec.roundWinners = {0, 2, 0, 1};
     stats.history.push_back(rec);
     REQUIRE(statsStore.save(stats));
 
@@ -195,7 +197,36 @@ TEST_CASE("room: the settings and the stats round-trip") {
     CHECK(today[7] == '-');
     REQUIRE(loadedStats.history.size() == 1);
     CHECK(loadedStats.history[0].result == "win");
+    CHECK(loadedStats.history[0].roundWinners == std::vector<int>({0, 2, 0, 1}));
     CHECK(statsStore.reset());
+}
+
+TEST_CASE("stats: legacy history without roundWinners loads with an empty list") {
+    // A save written before per-round winners were recorded: no
+    // "roundWinners" field (and no "tally"/"seats" on the oldest records).
+    const std::string path = "test_stats_legacy.json";
+    {
+        std::ofstream out(path);
+        out << "{\"matches\":2,\"rounds\":8,\"wins\":3,\"coins\":700,"
+               "\"history\":["
+               "{\"result\":\"win\",\"stake\":100,\"roundWins\":2,\"coins\":900,"
+               "\"tally\":[2,1,1,0]},"
+               "{\"result\":\"lose\",\"stake\":100,\"roundWins\":1,\"coins\":700}"
+               "]}";
+    }
+    StatsStore store(path);
+    Stats loaded;
+    REQUIRE(store.load(loaded));
+    REQUIRE(loaded.history.size() == 2);
+    CHECK(loaded.history[0].roundWinners.empty());
+    CHECK(loaded.history[0].tally == std::vector<int>({2, 1, 1, 0}));
+    CHECK(loaded.history[1].roundWinners.empty());
+    CHECK(loaded.history[1].tally.empty());
+    // Re-saving keeps the (still empty) field so the file stays valid.
+    REQUIRE(store.save(loaded));
+    Stats again;
+    REQUIRE(store.load(again));
+    CHECK(again.history[0].roundWinners.empty());
 }
 
 TEST_CASE("wire: events and commands round-trip through JSON frames") {
