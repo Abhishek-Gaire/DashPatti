@@ -567,20 +567,127 @@ constexpr PrewarmEntry kPrewarm[] = {
 };
 constexpr int kPrewarmCount = static_cast<int>(sizeof(kPrewarm) / sizeof(kPrewarm[0]));
 
-// Splash copy is raw Latin text on purpose: the Nepali glyph atlas is baked
-// offline from strings.json, so brand-new keys would render as tofu until it
-// is regenerated.
-const char* const kSplashTips[] = {
-    "Each player gets 10 cards; the face-up card beside the stock sets the maal rank.",
-    "Draw from the stock or take the top discard, then throw one card away.",
-    "Declare with 4 + 3 + 3 cards in melds and discard the 11th (faltu).",
-    "Win 2 or more of the 4 rounds to take the stake.",
-};
-constexpr int kSplashTipCount = static_cast<int>(sizeof(kSplashTips) / sizeof(kSplashTips[0]));
+// Gameplay tips live in strings.json (tip_0 .. tip_9, en + ne) so the splash
+// and Home's "Tip of the day" share one localized list. Adding a tip means a
+// new tip_N key in both languages, bumping kTipCount, and re-baking the atlas
+// (tools/gen_text_atlas.py) so the Nepali text has shaped sprites.
+constexpr int kTipCount = 10;
+std::string tipText(int index) {
+    const int i = ((index % kTipCount) + kTipCount) % kTipCount;
+    return i18n::t("tip_" + std::to_string(i));
+}
 constexpr float kSplashMinSeconds = 1.0f;
 constexpr float kSplashLeaveSeconds = 0.35f;
 constexpr float kSplashTipSeconds = 3.0f;
 constexpr int kSplashPaintFirstFrames = 3;
+
+// ---- Home: player chip, rank ladder, tip of the day ------------------------
+
+// Rank is earned by lifetime match wins; the chip's thin bar shows the climb
+// to the next tier (full at the top tier).
+struct RankTier {
+    int minMatchWins;
+    const char* key;  // strings.json
+};
+constexpr RankTier kRankTiers[] = {
+    {0, "rank_0"},   // Naya Khiladi
+    {3, "rank_1"},   // Khiladi
+    {10, "rank_2"},  // Kaji
+    {25, "rank_3"},  // Sardar
+    {50, "rank_4"},  // Rana
+};
+constexpr int kRankTierCount = static_cast<int>(sizeof(kRankTiers) / sizeof(kRankTiers[0]));
+
+int rankTierFor(int matchWins) {
+    int tier = 0;
+    for (int i = 0; i < kRankTierCount; ++i) {
+        if (matchWins >= kRankTiers[i].minMatchWins) tier = i;
+    }
+    return tier;
+}
+
+float rankProgress(int matchWins) {
+    const int tier = rankTierFor(matchWins);
+    if (tier >= kRankTierCount - 1) return 1.0f;
+    const int lo = kRankTiers[tier].minMatchWins;
+    const int hi = kRankTiers[tier + 1].minMatchWins;
+    return std::clamp(static_cast<float>(matchWins - lo) / static_cast<float>(hi - lo), 0.0f, 1.0f);
+}
+
+// One tip per calendar day, advancing by one each day (todayLocalDate is
+// "YYYY-MM-DD"; an unreadable clock falls back to the first tip).
+int tipIndexForToday() {
+    const std::string d = todayLocalDate();
+    if (d.size() < 10) return 0;
+    const int y = std::atoi(d.substr(0, 4).c_str());
+    const int m = std::atoi(d.substr(5, 2).c_str());
+    const int day = std::atoi(d.substr(8, 2).c_str());
+    return ((y * 372 + m * 31 + day) % kTipCount + kTipCount) % kTipCount;
+}
+
+// Shortens `text` at a word boundary and appends "..." until it fits maxW.
+// (A text with no spaces is returned as is; names and ranks are short.)
+std::string fitText(const std::string& text, int size, float maxW) {
+    if (i18n::widthRaw(text, size) <= maxW) return text;
+    std::string cur = text;
+    for (;;) {
+        const std::size_t sp = cur.find_last_of(' ');
+        if (sp == std::string::npos) return text;
+        cur.erase(sp);
+        const std::string cand = cur + "...";
+        if (i18n::widthRaw(cand, size) <= maxW) return cand;
+    }
+}
+
+// Home's top-left identity chip: avatar disc with the player's initial, the
+// display name, the rank title and a bar toward the next rank. Mirrors the
+// coin chip's pill styling on the opposite corner. Returns the chip rectangle.
+Rectangle drawPlayerChip(const std::string& name, int matchWins, float left, float top,
+                         Vector2 mouse, bool allowHot) {
+    const Color gold = px::gold();
+    const Color goldHi = px::goldHi();
+    const Color cream = px::cream();
+    const float h = 46.0f, avatarR = 17.0f, pad = 6.0f;
+    const int nameSize = 15, rankSize = 12;
+
+    const std::string shown = fitText(name.empty() ? i18n::t("seatYou") : name, nameSize, 150.0f);
+    const std::string rank = i18n::t(kRankTiers[rankTierFor(matchWins)].key);
+    const float colW = std::clamp(std::max(i18n::widthRaw(shown, nameSize),
+                                           i18n::widthRaw(rank, rankSize)),
+                                  84.0f, 150.0f);
+    const float textX = left + pad + avatarR * 2.0f + 10.0f;
+    Rectangle chip{left, top, (textX - left) + colW + 18.0f, h};
+    const bool hot = allowHot && CheckCollisionPointRec(mouse, chip);
+
+    px::rounded(chip, h * 0.5f, hot ? Color{18, 58, 56, 215} : Color{5, 20, 20, 140});
+    px::roundedOutline(chip, h * 0.5f, 1.0f,
+                       hot ? goldHi : Color{gold.r, gold.g, gold.b, 115});
+
+    // avatar: dark disc, gold ring, the initial (a spade until a name is set)
+    const Vector2 c{left + pad + avatarR, top + h * 0.5f};
+    DrawCircleV(c, avatarR, Color{4, 16, 17, 215});
+    DrawRing(c, avatarR - 1.6f, avatarR, 0.0f, 360.0f, 40, hot ? goldHi : gold);
+    std::string glyph = "\xe2\x99\xa0";
+    int gs = 17;
+    if (!name.empty() && std::isalnum(static_cast<unsigned char>(name[0]))) {
+        glyph = std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(name[0]))));
+        gs = 20;
+    }
+    drawCentered(glyph, c.x, c.y - gs * 0.64f, gs, goldHi);
+
+    // name + rank (the atlas draws Devanagari ~2px low, so nudge those lines)
+    auto lineY = [](const std::string& t, float y) { return hasNonAscii(t) ? y - 2.0f : y; };
+    i18n::drawRaw(shown, textX, lineY(shown, top + 6.0f), nameSize, hot ? goldHi : cream);
+    i18n::drawRaw(rank, textX, lineY(rank, top + 23.0f), rankSize,
+                  Color{gold.r, gold.g, gold.b, 235});
+
+    // progress toward the next rank
+    const float barY = top + h - 8.0f;
+    px::rounded(Rectangle{textX, barY, colW, 3.0f}, 1.5f, Color{gold.r, gold.g, gold.b, 55});
+    const float fill = colW * rankProgress(matchWins);
+    if (fill >= 3.0f) px::rounded(Rectangle{textX, barY, fill, 3.0f}, 1.5f, gold);
+    return chip;
+}
 
 // The same brand icon used for the window, loaded as a texture for the splash.
 Texture2D loadBrandTexture() {
@@ -691,14 +798,8 @@ bool App::init(int argc, char** argv) {
     // dir in App::init).  A snapshot found here turns Home's PLAY into a
     // "Continue previous game / New game" prompt.
     room_.setSnapshotPath(kSnapshotFileName);
-    {
-        SnapshotStore loader(kSnapshotFileName);
-        json::Value snap;
-        if (loader.load(snap) && snap.has("version") && snap.get("version").asInt(0) == 1) {
-            resumePending_ = true;
-            resumeSnapshot_ = snap;
-        }
-    }
+    refreshResume();
+    tipOfDay_ = tipIndexForToday();
 
     // CLI multiplayer shortcuts (desktop testing / power users).
     if (!pendingJoin_.empty()) {
@@ -744,6 +845,14 @@ void App::update(float dt) {
         showToast(i18n::t("daily_bonus"), 3.5f);
         sound::play("ten_captured");
     }
+    // Home just became visible (after leaving a match, finishing one, or coming
+    // back from another screen): re-read the save so the Continue strip is
+    // accurate, and roll the tip of the day over if midnight passed.
+    if (scene_ == Scene::Home && prevScene_ != Scene::Home) {
+        refreshResume();
+        tipOfDay_ = tipIndexForToday();
+    }
+    prevScene_ = scene_;
     switch (mode_) {
         case NetMode::Local:
             transport_.pump();
@@ -1073,7 +1182,7 @@ void App::renderSplash(float dt) {
     splashClock_ += dt;
     ++splashFrames_;
     if (splashTipSeed_ < 0) {
-        splashTipSeed_ = static_cast<int>(static_cast<long long>(GetTime() * 1000.0)) % kSplashTipCount;
+        splashTipSeed_ = static_cast<int>(static_cast<long long>(GetTime() * 1000.0)) % kTipCount;
     }
     if (splashLeaving_) splashLeave_ += dt / kSplashLeaveSeconds;
 
@@ -1192,8 +1301,8 @@ void App::renderSplash(float dt) {
     }
 
     const int tipIdx = (splashTipSeed_ + static_cast<int>(splashClock_ / kSplashTipSeconds)) %
-                       kSplashTipCount;
-    const std::string tip = std::string("Tip: ") + kSplashTips[static_cast<size_t>(tipIdx)];
+                       kTipCount;
+    const std::string tip = i18n::t("tip_short") + ": " + tipText(tipIdx);
     centered(tip.c_str(), 555.0f, 17,
              Color{px::cream().r, px::cream().g, px::cream().b, A(205)});
 
@@ -1256,19 +1365,37 @@ void App::drawHome() {
         drawSuitGhost("\xe2\x99\xa5", 1280.0f + 30.0f - w, 720.0f - 35.0f - 360.0f, 360.0f, 13.0f);
     }
 
-    // ---- header: just the coin chip, which opens the profile screen ------
+    // ---- header: player chip (left) and coin chip (right) open the profile --
     {
         const float chipRight = 1280.0f - 24.0f - layout::safeInsets().right;
         float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
         hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
+
+        // vertically centred on the coin chip (centre y = 39.5)
+        const Rectangle pc = drawPlayerChip(settings_.playerName, stats_.matchWins,
+                                            24.0f + layout::safeInsets().left, 16.5f, mouse,
+                                            !covered);
+        hits_.add("btn-profile", px::Rect{pc.x, pc.y, pc.width, pc.height});
     }
 
+    // ---- Continue strip animation -------------------------------------------
+    // With a save present the hero glides up to open a lane for the strip
+    // between the fan's pure-run underline and PLAY; without one the layout
+    // is exactly the original.
+    {
+        const float target = resumePending_ ? 1.0f : 0.0f;
+        const float dtSlide = std::min(GetFrameTime(), 0.05f);
+        resumeSlide_ += (target - resumeSlide_) * (1.0f - std::exp(-dtSlide * 9.0f));
+        if (std::fabs(target - resumeSlide_) < 0.003f) resumeSlide_ = target;
+    }
+    const float lift = -40.0f * smooth01(resumeSlide_);
+
     // ---- vertical rhythm -----------------------------------------------------
-    const float kickerTop = 64.0f;
-    const float titleTop = 84.0f;
-    const float subTop = 184.0f;
-    const float taglineTop = 226.0f;
-    const float fanBottom = 392.0f;  // bottom edge of the centre cards
+    const float kickerTop = 64.0f + lift;
+    const float titleTop = 84.0f + lift;
+    const float subTop = 184.0f + lift;
+    const float taglineTop = 226.0f + lift;
+    const float fanBottom = 392.0f + lift;  // bottom edge of the centre cards
     const float playTop = 452.0f;
     const float playW = 520.0f, playH = 78.0f;
     const float mpTop = 542.0f;   // multiplayer sits with PLAY: it is a way to play
@@ -1398,6 +1525,60 @@ void App::drawHome() {
         }
     }
 
+    // ---- Continue strip: a saved match, one tap from where you left off -------
+    if (resumeSlide_ > 0.01f) {
+        const float a = resumeSlide_;
+        auto A = [&](int v) { return static_cast<unsigned char>(std::clamp(v * a, 0.0f, 255.0f)); };
+        Rectangle r{left, 407.0f + (1.0f - a) * 8.0f, playW, 36.0f};
+        const bool hot = a > 0.95f && hovered(r);
+        const float press = hot && mouseDown ? 1.5f : 0.0f;
+        Rectangle face{r.x, r.y + press, r.width, r.height};
+        px::rounded(face, 12.0f, hot ? Color{26, 76, 72, A(240)} : Color{10, 34, 33, A(225)});
+        px::roundedOutline(face, 12.0f, 1.5f,
+                           hot ? Color{goldHi.r, goldHi.g, goldHi.b, A(255)}
+                               : Color{gold.r, gold.g, gold.b, A(210)});
+        const float cy = face.y + face.height * 0.5f;
+
+        // play badge
+        const Vector2 bc{face.x + 24.0f, cy};
+        DrawCircleV(bc, 11.0f, Color{gold.r, gold.g, gold.b, A(hot ? 255 : 235)});
+        DrawTriangle(Vector2{bc.x - 3.5f, bc.y - 5.5f}, Vector2{bc.x - 3.5f, bc.y + 5.5f},
+                     Vector2{bc.x + 6.0f, bc.y}, Color{ink.r, ink.g, ink.b, A(255)});
+
+        // label
+        const std::string label = i18n::t("home_continue");
+        const int ls = 17;
+        i18n::drawRaw(label, face.x + 46.0f, cy - ls * 0.58f - (hasNonAscii(label) ? 2.0f : 0.0f),
+                      ls, hot ? Color{goldHi.r, goldHi.g, goldHi.b, A(255)}
+                              : Color{cream.r, cream.g, cream.b, A(250)});
+
+        // round pips (filled = played, ring = the round you're in) + "Round 3/4"
+        const int total = resumeInfo_.roundsTotal;
+        const int done = resumeInfo_.roundEnded ? resumeInfo_.round : resumeInfo_.round - 1;
+        const float pipD = 9.0f, pipGap = 8.0f;
+        const float pipsW = static_cast<float>(total) * pipD + static_cast<float>(total - 1) * pipGap;
+        const float pip0 = face.x + face.width - 18.0f - pipsW;
+        for (int i = 0; i < total; ++i) {
+            const Vector2 pc{pip0 + static_cast<float>(i) * (pipD + pipGap) + pipD * 0.5f, cy};
+            if (i < done) {
+                DrawCircleV(pc, pipD * 0.5f, Color{gold.r, gold.g, gold.b, A(255)});
+            } else if (i == done) {
+                DrawRing(pc, 2.4f, pipD * 0.5f + 0.4f, 0.0f, 360.0f, 24,
+                         Color{goldHi.r, goldHi.g, goldHi.b, A(255)});
+            } else {
+                DrawRing(pc, pipD * 0.5f - 1.2f, pipD * 0.5f, 0.0f, 360.0f, 24,
+                         Color{gold.r, gold.g, gold.b, A(120)});
+            }
+        }
+        const std::string rt = i18n::t("game_round") + " " + std::to_string(resumeInfo_.round) +
+                               "/" + std::to_string(total);
+        const int rs = 15;
+        i18n::drawRaw(rt, pip0 - 14.0f - i18n::widthRaw(rt, rs),
+                      cy - rs * 0.58f - (hasNonAscii(rt) ? 2.0f : 0.0f), rs,
+                      Color{cream.r, cream.g, cream.b, A(190)});
+        hits_.add("btn-resume-home", px::Rect{r.x, r.y, r.width, r.height});
+    }
+
     // ---- PLAY: the one loud thing on the screen ------------------------------
     {
         Rectangle play{left, playTop, playW, playH};
@@ -1505,17 +1686,51 @@ void App::drawHome() {
         hits_.add("btn-multi", px::Rect{r.x, r.y, r.width, r.height});
     }
 
-    // ---- footer -------------------------------------------------------------
+    // ---- footer: version (left), tip of the day (centre), credit (right) ----
     {
         Color dim{cream.r, cream.g, cream.b, 130};
-        std::string head = "v0.1.0 \xc2\xb7 \xc2\xa9 2026 \xc2\xb7 ";
-        std::string tail = i18n::t("home_footer");
-        const int fs = 15;
-        float total = i18n::widthRaw(head, fs) + i18n::widthRaw(tail, fs);
-        float pen = 640.0f - total * 0.5f;
-        i18n::drawRaw(head, pen, 684.0f, fs, dim);
+        const int fs = 14;
+        const float inset = 24.0f;
+        const float yBase = 684.0f;
+        const float leftEdge = inset + layout::safeInsets().left;
+        const float rightEdge = 1280.0f - inset - layout::safeInsets().right;
+
+        const std::string ver = "v0.1.0";
+        i18n::drawRaw(ver, leftEdge, yBase, fs, dim);
+
+        const std::string head = "\xc2\xa9 2026 \xc2\xb7 ";
+        const std::string tail = i18n::t("home_footer");
+        const float creditW = i18n::widthRaw(head, fs) + i18n::widthRaw(tail, fs);
+        float pen = rightEdge - creditW;
+        i18n::drawRaw(head, pen, yBase, fs, dim);
         pen += i18n::widthRaw(head, fs);
-        i18n::drawRaw(tail, pen, 682.0f, fs, dim);  // atlas Devanagari sits ~2px low
+        i18n::drawRaw(tail, pen, yBase - 2.0f, fs, dim);  // atlas Devanagari sits ~2px low
+
+        // tip of the day: [diamond] LABEL | tip, centred between the corners
+        const std::string tipLabel = i18n::t("tip_label");
+        std::string tip = tipText(tipOfDay_);
+        // the centred tip may use as much width as fits clear of both corners
+        const float halfRoom = std::min(640.0f - (leftEdge + i18n::widthRaw(ver, fs) + 24.0f),
+                                        (rightEdge - creditW - 24.0f) - 640.0f);
+        const float maxW = 2.0f * halfRoom;
+        const float chrome = 8.0f + 8.0f + 12.0f + 1.0f + 12.0f;  // diamond, gaps, hairline
+        int ts = 15;
+        while (ts > 13 && chrome + i18n::widthRaw(tipLabel, ts) + i18n::widthRaw(tip, ts) > maxW) --ts;
+        tip = fitText(tip, ts, std::max(40.0f, maxW - chrome - i18n::widthRaw(tipLabel, ts)));
+        const float labelW = i18n::widthRaw(tipLabel, ts);
+        const float tipW = i18n::widthRaw(tip, ts);
+        float tx = 640.0f - (chrome + labelW + tipW) * 0.5f;
+        const float cyTip = yBase + ts * 0.5f + 1.0f;
+        DrawPoly(Vector2{tx + 4.0f, cyTip}, 4, 4.6f, 0.0f, Color{gold.r, gold.g, gold.b, 230});
+        tx += 16.0f;
+        i18n::drawRaw(tipLabel, tx, yBase - (hasNonAscii(tipLabel) ? 2.0f : 0.0f), ts,
+                      Color{gold.r, gold.g, gold.b, 230});
+        tx += labelW + 12.0f;
+        DrawRectangleRec(Rectangle{tx, cyTip - 7.0f, 1.0f, 14.0f},
+                         Color{gold.r, gold.g, gold.b, 90});
+        tx += 13.0f;
+        i18n::drawRaw(tip, tx, yBase - (hasNonAscii(tip) ? 2.0f : 0.0f), ts,
+                      Color{cream.r, cream.g, cream.b, 185});
     }
 
     // ---- multiplayer overlay -------------------------------------------------
@@ -4494,6 +4709,11 @@ void App::onClick(const std::string& id) {
     if (id == "btn-mp-back") { mpOpen_ = false; return; }
     if (id == "resume-backdrop") { resumeOpen_ = false; return; }
     if (id == "btn-resume-continue") { resumeGame(); return; }
+    if (id == "btn-resume-home") {
+        refreshResume();  // the save may have changed since Home was drawn
+        if (resumePending_) resumeGame();
+        return;
+    }
     if (id == "btn-resume-new") {
         resumePending_ = false;
         resumeOpen_ = false;
@@ -4820,6 +5040,27 @@ void App::drawResumeModal() {
                "resume_continue", true, 20);
     px::button(hits_, "btn-resume-new", px::Rect{660, 360, 150, 50},
                "resume_new", true, 20);
+}
+
+// Re-reads the snapshot file. Called at startup and each time Home becomes
+// visible; sets resumePending_ (PLAY's prompt and Home's Continue strip) and
+// the strip's round info. Only solo matches are offered: a hosted table's
+// save has other human seats that a local restore would leave idle.
+void App::refreshResume() {
+    resumePending_ = false;
+    SnapshotStore loader(kSnapshotFileName);
+    json::Value snap;
+    if (!loader.load(snap) || !snap.has("version") || snap.get("version").asInt(0) != 1) return;
+    int humans = 0;
+    for (const json::Value& s : snap.get("seats").asArray()) {
+        if (s.get("human").asBool(false)) ++humans;
+    }
+    if (humans != 1) return;
+    resumeInfo_.roundsTotal = kRoundsPerMatch;
+    resumeInfo_.round = std::clamp(snap.get("session").get("roundNo").asInt(1), 1, kRoundsPerMatch);
+    resumeInfo_.roundEnded = snap.get("roundEnded").asBool(false);
+    resumeSnapshot_ = snap;
+    resumePending_ = true;
 }
 
 // Restores the saved room and rebuilds the client mirror from the

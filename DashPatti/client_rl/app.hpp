@@ -76,6 +76,10 @@ private:
     // snapshot was found at startup.
     void resumeGame();
     void drawResumeModal();
+    // Re-reads the snapshot file and updates resumePending_ / resumeInfo_.
+    // Called at startup and whenever Home becomes visible again, so the
+    // Continue strip reflects a match that was just left, or just finished.
+    void refreshResume();
     // Multiplayer (see net_link.hpp): one event sink for every transport,
     // and one command sender routed by mode_.
     void onRoomEvent(const Event& ev);
@@ -131,6 +135,14 @@ private:
     bool resumePending_ = false;   // a snapshot.json exists
     bool resumeOpen_ = false;     // the "Continue / New game" modal is up
     json::Value resumeSnapshot_;  // the loaded room snapshot
+    struct ResumeInfo {           // what Home's Continue strip shows
+        int round = 1;            // round number (1-based, as in the game header)
+        int roundsTotal = 4;
+        bool roundEnded = false;  // saved between rounds
+    } resumeInfo_;
+    float resumeSlide_ = 0.0f;    // 0..1: eases the hero up to make room for the strip
+    Scene prevScene_ = Scene::Home;  // detects "Home just became visible"
+    int tipOfDay_ = 0;            // index into the tip_N strings, fixed per calendar day
     // First-game coach (client_rl/coach.*): shown in a new player's first
     // game and replayable from How To Play. `seen` lives in a local flag file
     // (tutorial_seen), not in the host settings.
