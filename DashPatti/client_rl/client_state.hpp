@@ -20,7 +20,8 @@ inline constexpr float kHumanTurnTimeout = 20.0f;
 // seat's own cards - the other seats are counts.
 struct ClientState {
     int localSeat = 0;  // our seat at the table (0 for local play)
-    std::vector<Card> hand;
+    std::vector<Card> hand;      // as arranged on screen by the player
+    std::vector<Card> hostHand;  // same cards, in the host's order
     std::vector<int> counts;
     std::vector<Card> discardPile;  // newest first
     int stockCount = 0;
@@ -37,7 +38,7 @@ struct ClientState {
     bool canDeclare = false;
     std::vector<MeldPlan> plans;
     int selected = -1;
-    int hintIndex = -1;  // card the host's hint event pointed at (-1 = none)
+    int hintIndex = -1;  // card the host's hint event pointed at (-1 = none), host order
 
     // Seconds since our current turn was announced (turn_start): drives the
     // informational countdown while the local seat is to draw or discard.
@@ -68,6 +69,12 @@ struct ClientState {
     bool mustDraw() const { return phase == Phase::AwaitDraw; }
     bool mustDiscard() const { return phase == Phase::AwaitDiscard; }
     void refreshDeclaration();
+
+    // Drag-to-arrange: moves a card on screen only. The host still addresses
+    // cards by its own order, so translate with these before talking to it.
+    void moveCard(int from, int to);
+    int indexOf(const Card& card) const;  // position in `hand`, -1 if absent
+    int hostIndex(int handIndex) const;   // hand position -> host position
 };
 
 }  // namespace dash

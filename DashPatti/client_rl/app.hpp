@@ -214,7 +214,10 @@ private:
     std::string focusId_;       // the focused hit id (survives list changes)
     Scene focusScene_ = Scene::Home;
 
-    // dragging a hand card onto the table discards it
+    // dragging a hand card along the hand re-arranges it; onto the table
+    // discards it
+    Card dragCard_{};
+    bool dragMoved_ = false;
     bool dragActive_ = false;
     int dragIndex_ = -1;
     Vector2 dragStart_{0.0f, 0.0f};

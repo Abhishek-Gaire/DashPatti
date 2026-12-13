@@ -165,7 +165,7 @@ void GameRoom::handle(const Command& cmd) {
     }
     if (cmd.type == "draw") {
         const size_t before = session_.hand(cmd.seat).size();
-        if (!session_.draw(cmd.seat, cmd.fromDiscard ? DrawSource::Stock : DrawSource::Stock)) {
+        if (!session_.draw(cmd.seat, cmd.fromDiscard ? DrawSource::Discard : DrawSource::Stock)) {
             Event ev;
             ev.type = "error";
             ev.text = session_.lastError();
@@ -495,6 +495,7 @@ void GameRoom::update(float dt) {
     if (turnSeat != watchedTurnSeat_) {
         watchedTurnSeat_ = turnSeat;
         resetTurnIdle();
+        aiDelay_ = kAiStepSeconds / std::max(0.2f, speed_);  // pause before an AI moves
     }
     if (humanTurnTimeout_ > 0.0f && isHuman(turnSeat)) {
         turnIdle_ += dt;
@@ -512,7 +513,9 @@ void GameRoom::update(float dt) {
         flushDirty();  // the AI may have ended the round/match
         return;
     }
-    aiDelay_ = 0.45f / std::max(0.2f, speed_);
+    // A timed-out human's turn is finished quickly; AI seats take their time.
+    const float step = isHuman(turnSeat) ? 0.45f : kAiStepSeconds;
+    aiDelay_ = step / std::max(0.2f, speed_);
     Event ts;
     ts.type = "turn_start";
     ts.number = session_.currentSeat();

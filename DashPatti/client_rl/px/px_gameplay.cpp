@@ -213,13 +213,20 @@ void discardPile(const GameplayView& v, HitMap& hits) {
         rlPushMatrix();
         rlTranslatef(c.x, c.y, 0.0f);
         rlRotatef(rot, 0.0f, 0.0f, 1.0f);
-        cardFace((*v.discard)[static_cast<size_t>(i)], Rectangle{-52.0f, -74.0f, 104.0f, 148.0f});
+        const Rectangle face{-52.0f, -74.0f, 104.0f, 148.0f};
+        cardFace((*v.discard)[static_cast<size_t>(i)], face);
+        // Only the top card can be taken: the gold box sits on it, and its
+        // click area is the upright box around the tilted card.
+        const bool takeable = i == 0 && v.canPickDiscard;
+        if (takeable) glow(face, 6.0f);
         rlPopMatrix();
-    }
-
-    if (v.canPickDiscard) {
-        glow(pile, 6.0f);
-        hits.add("btn-take-discard", Rect{x0, y0, 104.0f, 148.0f});
+        if (takeable) {
+            const float cs = std::fabs(std::cos(rot * DEG2RAD));
+            const float sn = std::fabs(std::sin(rot * DEG2RAD));
+            const float hw = cs * 52.0f + sn * 74.0f;
+            const float hh = sn * 52.0f + cs * 74.0f;
+            hits.add("btn-take-discard", Rect{c.x - hw, c.y - hh, 2.0f * hw, 2.0f * hh});
+        }
     }
 }
 
@@ -508,6 +515,23 @@ int handHitTest(size_t count, int selected, Vector2 mouse) {
         }
     }
     return -1;
+}
+
+int handDropIndex(size_t count, float x) {
+    const std::vector<HandSlot> slots = handSlots(count);
+    int best = 0;
+    float bestDist = 1e9f;
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const HandSlot& s = slots[i];
+        const float cx =
+            s.pivot.x + std::sin(s.angleDeg * DEG2RAD) * (kOriginY - kCardH * 0.5f);
+        const float dist = std::fabs(x - cx);
+        if (dist < bestDist) {
+            bestDist = dist;
+            best = static_cast<int>(i);
+        }
+    }
+    return best;
 }
 
 void gameplay(const GameplayView& view, HitMap& hits) {

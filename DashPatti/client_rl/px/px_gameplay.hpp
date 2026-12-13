@@ -76,6 +76,8 @@ struct HandSlot {
 
 std::vector<HandSlot> handSlots(size_t count, int selected = -1);
 int handHitTest(size_t count, int selected, Vector2 mouse);
+// Hand position whose (tilted) card centre is closest to x.
+int handDropIndex(size_t count, float x);
 
 // Draws the whole table and registers its clickable areas.
 void gameplay(const GameplayView& view, HitMap& hits);

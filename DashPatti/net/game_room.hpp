@@ -138,6 +138,8 @@ private:
     bool verbose_ = false;
     std::vector<int> seatCoins_;  // per-seat starting wallets, -1 = unset
     int hostSeat_ = 0;
+    // Pause before each AI draw and discard, at Normal speed.
+    static constexpr float kAiStepSeconds = 1.0f;
     float aiDelay_ = 0.0f;
     float humanTurnTimeout_ = 20.0f;  // 0 = disabled
     float turnIdle_ = 0.0f;           // seconds the watched turn has waited

@@ -1152,22 +1152,34 @@ void App::draw() {
                         Vector2{slot.topLeft.x + 50.0f - mouse.x, slot.topLeft.y + 71.0f - mouse.y};
                     dragStart_ = mouse;
                     dragIndex_ = card;
+                    dragCard_ = state_.hand[static_cast<size_t>(card)];
+                    dragMoved_ = false;
                     dragActive_ = true;
                 }
             }
         }
     }
-    if (dragActive_ && IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
-        float dx = mouse.x - dragStart_.x;
-        float dy = mouse.y - dragStart_.y;
-        bool moved = dx * dx + dy * dy > 64.0f;
-        if (moved && mouse.y < 520.0f) {
-            discardCard(dragIndex_);
-        } else {
-            onCardClick(dragIndex_);
+    if (dragActive_) {
+        // Look the card up again: the hand can change under a held card
+        // (turn timeout, new deal).
+        dragIndex_ = state_.indexOf(dragCard_);
+        const float dx = mouse.x - dragStart_.x;
+        const float dy = mouse.y - dragStart_.y;
+        if (dx * dx + dy * dy > 64.0f) dragMoved_ = true;
+        // Over the hand, the other cards make room for the dragged one.
+        if (dragIndex_ >= 0 && dragMoved_ && mouse.y >= 520.0f) {
+            const int to = px::handDropIndex(state_.hand.size(), mouse.x + dragOffset_.x);
+            state_.moveCard(dragIndex_, to);
+            dragIndex_ = to;
         }
-        dragActive_ = false;
-        dragIndex_ = -1;
+        if (IsMouseButtonReleased(MOUSE_BUTTON_LEFT)) {
+            if (!dragMoved_) onCardClick(dragIndex_);
+            else if (mouse.y < 520.0f) discardCard(dragIndex_);
+        }
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || dragIndex_ < 0) {
+            dragActive_ = false;
+            dragIndex_ = -1;
+        }
     }
     endDesignSpace();
     EndDrawing();
@@ -3750,7 +3762,10 @@ void App::drawGameplay() {
         !spectating && state_.phase == Phase::AwaitDraw && !state_.discardPile.empty();
     view.showDeclareHint = state_.canDeclare && !spectating;
     view.canHint = !spectating && state_.ourTurn() && state_.phase == Phase::AwaitDiscard;
-    view.hintCard = state_.hintIndex;
+    view.hintCard =
+        (state_.hintIndex >= 0 && state_.hintIndex < static_cast<int>(state_.hostHand.size()))
+            ? state_.indexOf(state_.hostHand[static_cast<size_t>(state_.hintIndex)])
+            : -1;
     view.message = state_.message;
     if (coachActive_ && coachTip_.situation != CoachSituation::None) {
         view.coachOn = true;
@@ -3764,6 +3779,7 @@ void App::drawGameplay() {
         view.draggingCard = dragIndex_;
         view.dragPos = Vector2{mouse.x + dragOffset_.x, mouse.y + dragOffset_.y};
     }
+    if (fly_.active && flyIsDraw_) flyIndex_ = state_.indexOf(flyCard_);  // may be re-arranged
     view.hiddenCard = (fly_.active && flyIsDraw_) ? flyIndex_ : -1;
     px::gameplay(view, hits_);
 
@@ -3828,7 +3844,7 @@ void App::drawGameplay() {
         const MeldGroup* groups[3] = {&plan.four, &plan.threeA, &plan.threeB};
         const float cw = 60.0f, ch = 86.0f, step = 64.0f, groupGap = 28.0f;
         const bool hasFaltu =
-            plan.faltu >= 0 && plan.faltu < static_cast<int>(state_.hand.size());
+            plan.faltu >= 0 && plan.faltu < static_cast<int>(state_.hostHand.size());
         float total = 0.0f;
         for (int g = 0; g < 3; ++g) {
             const float n = static_cast<float>(groups[g]->cards.size());
@@ -3843,9 +3859,9 @@ void App::drawGameplay() {
             if (n == 0) continue;
             for (std::size_t i = 0; i < n; ++i) {
                 const int idx = groups[g]->cards[i];
-                if (idx < 0 || idx >= static_cast<int>(state_.hand.size())) continue;
+                if (idx < 0 || idx >= static_cast<int>(state_.hostHand.size())) continue;
                 px::card(Vector2{gx + cw * 0.5f + static_cast<float>(i) * step, cy}, cw, ch,
-                         state_.hand[static_cast<size_t>(idx)], state_.maalRank);
+                         state_.hostHand[static_cast<size_t>(idx)], state_.maalRank);
             }
             const float gw = static_cast<float>(n - 1) * step + cw;
             // bracket under the meld
@@ -3862,7 +3878,7 @@ void App::drawGameplay() {
                              Color{gold.r, gold.g, gold.b, 70});
             gx += 20.0f;
             px::card(Vector2{gx + cw * 0.5f, cy}, cw, ch,
-                     state_.hand[static_cast<size_t>(plan.faltu)], state_.maalRank, true);
+                     state_.hostHand[static_cast<size_t>(plan.faltu)], state_.maalRank, true);
             drawCentered(i18n::t("game_faltu"), gx + cw * 0.5f, cy + ch * 0.5f + 6.0f, 14, dim);
         }
 
@@ -3886,7 +3902,11 @@ void App::drawGameplay() {
             return i18n::t(kSeatKeys[seat & 3]);
         };
         const int seats = std::clamp(state_.seatCount, 1, 4);
-        const float sw = 580.0f, sh = 300.0f;
+        // The winner's declared cards. Absent after a mid-round rejoin, and
+        // then the sheet keeps its compact size.
+        const bool showCards = !state_.shownGroups.empty();
+        const float cardsH = showCards ? 124.0f : 0.0f;
+        const float sw = showCards ? 860.0f : 580.0f, sh = 300.0f + cardsH;
         const Rectangle sheet{(1280.0f - sw) * 0.5f, (720.0f - sh) * 0.5f, sw, sh};
         drawSheet(sheet);
         drawCentered(upperAscii(i18n::t("game_round_over")), 640.0f, sheet.y + 26.0f, 15,
@@ -3908,10 +3928,43 @@ void App::drawGameplay() {
             drawTrackedCentered(w, 640.0f + 14.0f, sheet.y + 50.0f, 32, me ? goldHi : cream, 1.0f);
         }
 
+        if (showCards) {
+            const float cw = 60.0f, ch = 86.0f, step = 64.0f, groupGap = 28.0f;
+            float total = -groupGap;
+            for (const auto& g : state_.shownGroups)
+                if (!g.empty())
+                    total += static_cast<float>(g.size() - 1) * step + cw + groupGap;
+            if (state_.hasFaltu) total += 40.0f + cw;
+            float gx = 640.0f - total * 0.5f;
+            const float cy = sheet.y + 108.0f + ch * 0.5f;
+            for (const auto& g : state_.shownGroups) {
+                if (g.empty()) continue;
+                for (std::size_t i = 0; i < g.size(); ++i)
+                    px::card(Vector2{gx + cw * 0.5f + static_cast<float>(i) * step, cy}, cw, ch,
+                             g[i], state_.maalRank);
+                const float gw = static_cast<float>(g.size() - 1) * step + cw;
+                // bracket under the meld
+                const float ly = cy + ch * 0.5f + 12.0f;
+                const Color bc{gold.r, gold.g, gold.b, 170};
+                DrawLineEx(Vector2{gx + 4.0f, ly}, Vector2{gx + gw - 4.0f, ly}, 2.0f, bc);
+                DrawLineEx(Vector2{gx + 4.0f, ly - 6.0f}, Vector2{gx + 4.0f, ly}, 2.0f, bc);
+                DrawLineEx(Vector2{gx + gw - 4.0f, ly - 6.0f}, Vector2{gx + gw - 4.0f, ly}, 2.0f, bc);
+                gx += gw + groupGap;
+            }
+            if (state_.hasFaltu) {
+                gx += 20.0f - groupGap;
+                DrawRectangleRec(Rectangle{gx, cy - ch * 0.5f, 1.0f, ch},
+                                 Color{gold.r, gold.g, gold.b, 70});
+                gx += 20.0f;
+                px::card(Vector2{gx + cw * 0.5f, cy}, cw, ch, state_.faltu, state_.maalRank, true);
+                drawCentered(i18n::t("game_faltu"), gx + cw * 0.5f, cy + ch * 0.5f + 6.0f, 14, dim);
+            }
+        }
+
         // progress columns
         {
             const float colW = (sw - 68.0f) / static_cast<float>(seats);
-            const float top = sheet.y + 112.0f;
+            const float top = sheet.y + 112.0f + cardsH;
             for (int seat = 0; seat < seats; ++seat) {
                 const float x = sheet.x + 34.0f + colW * static_cast<float>(seat);
                 const bool won = seat == state_.roundWinner;
@@ -4142,7 +4195,7 @@ void App::onRoomEvent(const Event& ev) {
     }
     if (ev.type == "card_drawn" && ev.seat == me && !ev.cards.empty() && !state_.hand.empty()) {
         // the new card flies from the stock into the fan
-        flyIndex_ = static_cast<int>(state_.hand.size()) - 1;
+        flyIndex_ = static_cast<int>(state_.hand.size()) - 1;  // appended at the right
         flyCard_ = state_.hand.back();
         flyIsDraw_ = true;
         flyFrom_ = Vector2{342.0f, 374.0f};
@@ -4424,7 +4477,7 @@ void App::discardCard(int index) {
     Command cmd;
     cmd.type = "discard";
     cmd.seat = state_.localSeat;
-    cmd.cardIndex = index;
+    cmd.cardIndex = state_.hostIndex(index);
     sendCommand(cmd);
     state_.selected = -1;
 }

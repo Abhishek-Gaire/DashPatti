@@ -25,6 +25,7 @@ Card cardFromName(const std::string& name) {
 
 void ClientState::reset() {
     hand.clear();
+    hostHand.clear();
     counts.clear();
     discardPile.clear();
     stockCount = 0;
@@ -53,16 +54,41 @@ void ClientState::reset() {
 void ClientState::refreshDeclaration() {
     canDeclare = false;
     plans.clear();
-    if (static_cast<int>(hand.size()) != kCardsPerHand + 1) return;
+    if (static_cast<int>(hostHand.size()) != kCardsPerHand + 1) return;
     MeldPlan plan;
     std::vector<MeldPlan> alternatives;
-    if (findValidDeclaration(hand, maalRank, plan, &alternatives)) {
+    if (findValidDeclaration(hostHand, maalRank, plan, &alternatives)) {
         canDeclare = true;
         plans.push_back(plan);
         for (const MeldPlan& alt : alternatives) {
             if (plans.size() < 6) plans.push_back(alt);
         }
     }
+}
+
+void ClientState::moveCard(int from, int to) {
+    const int n = static_cast<int>(hand.size());
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    const Card moved = hand[static_cast<size_t>(from)];
+    hand.erase(hand.begin() + from);
+    hand.insert(hand.begin() + to, moved);
+    // the raised card stays raised wherever it ends up
+    if (selected == from) selected = to;
+    else if (from < selected && selected <= to) --selected;
+    else if (to <= selected && selected < from) ++selected;
+}
+
+int ClientState::indexOf(const Card& card) const {
+    for (size_t i = 0; i < hand.size(); ++i)
+        if (hand[i] == card) return static_cast<int>(i);
+    return -1;
+}
+
+int ClientState::hostIndex(int handIndex) const {
+    if (handIndex < 0 || handIndex >= static_cast<int>(hand.size())) return -1;
+    for (size_t i = 0; i < hostHand.size(); ++i)
+        if (hostHand[i] == hand[static_cast<size_t>(handIndex)]) return static_cast<int>(i);
+    return -1;
 }
 
 void ClientState::apply(const Event& ev) {
@@ -79,11 +105,15 @@ void ClientState::apply(const Event& ev) {
     }
     if (ev.type == "deal") {
         hand.clear();
+        hostHand.clear();
         discardPile.clear();
+        shownGroups.clear();  // last round's winning cards
+        hasFaltu = false;
         // A spectator never stores cards, even if a host sent some.
         if (localSeat >= 0) {
             for (const CardInfo& c : ev.cards) hand.push_back(Card{c.rank, c.suit});
         }
+        hostHand = hand;
         counts = ev.counts;
         roundNo = ev.number > 0 ? ev.number : roundNo;
         stockCount = ev.number2 > 0 ? ev.number2 : stockCount;
@@ -127,6 +157,7 @@ void ClientState::apply(const Event& ev) {
             justDrawn.clear();
             for (const CardInfo& c : ev.cards) {
                 hand.push_back(Card{c.rank, c.suit});
+                hostHand.push_back(Card{c.rank, c.suit});
                 justDrawn.push_back(Card{c.rank, c.suit});
             }
             phase = Phase::AwaitDiscard;
@@ -139,10 +170,13 @@ void ClientState::apply(const Event& ev) {
         counts = ev.counts;
         if (ev.seat == localSeat && !ev.cards.empty()) {
             const CardInfo& c = ev.cards.back();
-            for (size_t i = 0; i < hand.size(); ++i) {
-                if (hand[i].rank == c.rank && hand[i].suit == c.suit) {
-                    hand.erase(hand.begin() + static_cast<long>(i));
-                    break;
+            const Card gone{c.rank, c.suit};
+            for (std::vector<Card>* cards : {&hand, &hostHand}) {
+                for (size_t i = 0; i < cards->size(); ++i) {
+                    if ((*cards)[i] == gone) {
+                        cards->erase(cards->begin() + static_cast<long>(i));
+                        break;
+                    }
                 }
             }
             selected = -1;
@@ -230,6 +264,7 @@ void ClientState::applySnapshot(const std::string& text) {
     if (localSeat >= 0) {
         for (const json::Value& c : root.get("hand").asArray()) hand.push_back(cardOf(c));
     }
+    hostHand = hand;
     counts.clear();
     for (const json::Value& c : root.get("counts").asArray()) counts.push_back(c.asInt(0));
     // The snapshot lists the pile oldest first; the mirror keeps newest first.
