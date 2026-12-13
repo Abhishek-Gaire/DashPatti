@@ -1,0 +1,213 @@
+diff -ruN a/DashPatti/client_rl/app.cpp b/DashPatti/client_rl/app.cpp
+--- a/DashPatti/client_rl/app.cpp	2026-12-13 11:03:06.378544217 +0000
++++ b/DashPatti/client_rl/app.cpp	2026-12-13 11:03:06.447384456 +0000
+@@ -1968,9 +1968,17 @@
+ 
+     drawCentered(i18n::t("set_note"), 640.0f, 78.0f, 15, Color{cream.r, cream.g, cream.b, 130});
+ 
+-    const float panelX = 320.0f, panelW = 640.0f;
+-    const float padX = 26.0f;
+-    const float ctrlRight = panelX + panelW - padX;
++    // Two columns so everything fits on one screen: players and appearance on
++    // the left, game and sound on the right. column() picks which one the
++    // helpers below draw into.
++    const float leftX = 68.0f, rightX = 652.0f, panelW = 560.0f;
++    const float padX = 22.0f;
++    float panelX = leftX;
++    float ctrlRight = panelX + panelW - padX;
++    auto column = [&](float x) {
++        panelX = x;
++        ctrlRight = x + panelW - padX;
++    };
+ 
+     auto panel = [&](float y, float h) {
+         Rectangle r{panelX, y, panelW, h};
+@@ -1998,7 +2006,7 @@
+         float widths[4];
+         float total = pad * 2.0f;
+         for (int i = 0; i < n; ++i) {
+-            widths[i] = i18n::widthRaw(labels[i], static_cast<int>(ls)) + 34.0f;
++            widths[i] = i18n::widthRaw(labels[i], static_cast<int>(ls)) + 28.0f;
+             total += widths[i];
+         }
+         float x = ctrlRight - total;
+@@ -2023,44 +2031,37 @@
+             pen += widths[i];
+         }
+     };
+-    const float rowH = 58.0f;
+-    const float groupGap = 10.0f;
+-    // The list can outgrow the canvas (it gained rows over time): it scrolls
+-    // like How To Play.  Everything below is drawn at y - settingsScroll_, so
+-    // the hit map stays in screen space and needs no extra bookkeeping.
+-    const Rectangle view{232.0f, 104.0f, 816.0f, 576.0f};
+-    settingsScroll_ = std::clamp(settingsScroll_, 0.0f, settingsMax_);
+-    beginScissorDesign(view);
+-    float y = 122.0f - settingsScroll_;
++    const float top = 126.0f;
++    const float groupGap = 16.0f;
+ 
+-    // ---- group 0: your name, then the computer seats' names ------------------
+-    panel(y, rowH * 4.0f);
+-    rowLabels(y, rowH, "set_name_label", "set_name_sub");
+-    drawTextField("btn-name", px::Rect{ctrlRight - 270.0f, y + 8.0f, 270.0f, rowH - 16.0f},
++    // ---- left: your name, then the computer seats' names side by side --------
++    const float nameH = 84.0f, aiH = 152.0f;
++    float y = top;
++    panel(y, nameH + aiH);
++    rowLabels(y, nameH, "set_name_label", "set_name_sub");
++    drawTextField("btn-name", px::Rect{ctrlRight - 270.0f, y + 20.0f, 270.0f, 44.0f},
+                   i18n::t("set_name_ph"), nameText_, nameFocus_);
+     if (nameFocus_ && handleTextFieldKeys(nameText_, 16))
+         commitNames();  // Done on the IME: persist and close the keyboard
++    divider(y + nameH);
++    rowLabels(y + nameH, 76.0f, "set_ainames_label", "set_ainames_sub");
++    const float aiGap = 10.0f;
++    const float aiW = (panelW - 2.0f * padX - 2.0f * aiGap) / 3.0f;
+     for (int k = 0; k < 3; ++k) {
+-        const float ry = y + static_cast<float>(k + 1) * rowH;
+-        divider(ry);
+-        if (k == 0) {
+-            rowLabels(ry, rowH, "set_ainames_label", "set_ainames_sub");
+-        } else {
+-            const std::string lab = "AI " + std::to_string(k + 1);
+-            i18n::drawRaw(lab, panelX + padX, ry + rowH * 0.5f - 11.0f, 18, cream);
+-        }
+         bool focus = aiNameFocus_ == k;
+         drawTextField("btn-ai" + std::to_string(k + 1),
+-                      px::Rect{ctrlRight - 270.0f, ry + 8.0f, 270.0f, rowH - 16.0f},
++                      px::Rect{panelX + padX + static_cast<float>(k) * (aiW + aiGap),
++                               y + nameH + 86.0f, aiW, 44.0f},
+                       "AI " + std::to_string(k + 1), aiNameText_[static_cast<size_t>(k)],
+                       focus);
+         if (focus && handleTextFieldKeys(aiNameText_[static_cast<size_t>(k)], 16))
+             commitNames();
+     }
+-    y += rowH * 4.0f + groupGap;
++    y += nameH + aiH + groupGap;
+ 
+-    // ---- group 1: language ---------------------------------------------------
+-    panel(y, rowH);
++    // ---- left: language and theme -------------------------------------------
++    const float rowH = 84.0f;
++    panel(y, rowH * 2.0f);
+     rowLabels(y, rowH, "set_lang_label", "set_lang_sub");
+     {
+         const std::string labels[2] = {
+@@ -2069,11 +2070,8 @@
+         const char* ids[2] = {"btn-language-en", "btn-language-ne"};
+         segmented(y, rowH, 2, labels, sel, ids);
+     }
+-    y += rowH + groupGap;
+-
+-    // ---- group 1b: theme ------------------------------------------------------
+-    panel(y, rowH);
+-    rowLabels(y, rowH, "set_theme_label", "set_theme_sub");
++    divider(y + rowH);
++    rowLabels(y + rowH, rowH, "set_theme_label", "set_theme_sub");
+     {
+         const std::string labels[3] = {i18n::t("set_theme_classic"),
+                                        i18n::t("set_theme_midnight"),
+@@ -2081,21 +2079,22 @@
+         const bool sel[3] = {settings_.theme == 0, settings_.theme == 1,
+                              settings_.theme == 2};
+         const char* ids[3] = {"btn-theme-0", "btn-theme-1", "btn-theme-2"};
+-        segmented(y, rowH, 3, labels, sel, ids);
++        segmented(y + rowH, rowH, 3, labels, sel, ids);
+     }
+-    y += rowH + groupGap;
+ 
+-    // ---- group 2: game (stake + speed + AI level) --------------------------------------
+-    const float stakeH = 84.0f;
+-    panel(y, stakeH + 2.0f * rowH);
++    // ---- right: game (stake + speed + AI level) -----------------------------
++    column(rightX);
++    y = top;
++    const float stakeH = 100.0f, gameRowH = 76.0f;
++    panel(y, stakeH + 2.0f * gameRowH);
+     rowLabels(y, stakeH, "stake", "set_stake_sub");
+     {
+         // stake slider: 100..1000 step 50, saved on release
+-        const float boxW = 270.0f, boxX = ctrlRight - boxW;
++        const float boxW = 200.0f, boxX = ctrlRight - boxW;
+         std::string val = coinText(settings_.stake) + " \xe2\x82\xa8";
+         float vw = i18n::widthRaw(val, 20);
+-        i18n::drawRaw(val, ctrlRight - vw, y + 16.0f, 20, goldHi);
+-        float trackY = y + 54.0f;
++        i18n::drawRaw(val, ctrlRight - vw, y + 24.0f, 20, goldHi);
++        float trackY = y + 62.0f;
+         Vector2 m = mouse;
+         bool inside = !modal && m.x >= boxX - 8.0f && m.x <= boxX + boxW + 8.0f &&
+                       m.y >= trackY - 14.0f && m.y <= trackY + 18.0f;
+@@ -2139,32 +2138,32 @@
+     divider(y + stakeH);
+     {
+         float ry = y + stakeH;
+-        rowLabels(ry, rowH, "set_speed_label", "set_speed_sub");
++        rowLabels(ry, gameRowH, "set_speed_label", "set_speed_sub");
+         const std::string labels[3] = {i18n::t("set_slow"), i18n::t("set_normal"),
+                                        i18n::t("set_fast")};
+         const bool sel[3] = {settings_.speed < 0.75f,
+                              settings_.speed >= 0.75f && settings_.speed <= 1.25f,
+                              settings_.speed > 1.25f};
+         const char* ids[3] = {"btn-speed-slow", "btn-speed-normal", "btn-speed-fast"};
+-        segmented(ry, rowH, 3, labels, sel, ids);
++        segmented(ry, gameRowH, 3, labels, sel, ids);
+     }
+-    divider(y + stakeH + rowH);
++    divider(y + stakeH + gameRowH);
+     {
+         // AI difficulty for every computer seat (moved here from the lobby)
+-        float ry = y + stakeH + rowH;
+-        i18n::drawRaw(i18n::t("lobby_ai"), panelX + padX, ry + rowH * 0.5f - 11.0f, 18, cream);
++        float ry = y + stakeH + gameRowH;
++        i18n::drawRaw(i18n::t("lobby_ai"), panelX + padX, ry + gameRowH * 0.5f - 11.0f, 18, cream);
+         const std::string labels[2] = {i18n::t("ai_default"), i18n::t("ai_montecarlo")};
+         const bool sel[2] = {settings_.aiLevel != 1, settings_.aiLevel == 1};
+         const char* ids[2] = {"btn-ailevel-0", "btn-ailevel-1"};
+-        segmented(ry, rowH, 2, labels, sel, ids);
++        segmented(ry, gameRowH, 2, labels, sel, ids);
+     }
+-    y += stakeH + 2.0f * rowH + groupGap;
++    y += stakeH + 2.0f * gameRowH + groupGap;
+ 
+-    // ---- group 3: sound (volume sliders, 0..100, saved on release) ----------
++    // ---- right: sound (volume sliders, 0..100, saved on release) ----------
+     panel(y, rowH * 2.0f);
+     {
+         auto volumeSlider = [&](float ry, int& value, bool& drag, const char* id) {
+-            const float boxW = 270.0f, boxX = ctrlRight - boxW;
++            const float boxW = 200.0f, boxX = ctrlRight - boxW;
+             const std::string val = std::to_string(value) + "%";
+             const float vw = i18n::widthRaw(val, 20);
+             i18n::drawRaw(val, ctrlRight - vw, ry + 6.0f, 20, goldHi);
+@@ -2213,12 +2212,12 @@
+             hits_.add(id, px::Rect{ctrlRight - 90.0f, ry + 1.0f, 90.0f, 22.0f});
+         };
+         rowLabels(y, rowH, "music", "set_music_sub");
+-        volumeSlider(y, settings_.music, musicDrag_, "btn-music");
++        volumeSlider(y + 12.0f, settings_.music, musicDrag_, "btn-music");
+         divider(y + rowH);
+         rowLabels(y + rowH, rowH, "sfx", "set_sfx_sub");
+-        volumeSlider(y + rowH, settings_.sfx, sfxDrag_, "btn-sfx");
++        volumeSlider(y + rowH + 12.0f, settings_.sfx, sfxDrag_, "btn-sfx");
+     }
+-    y += rowH * 2.0f + 20.0f;
++    y += rowH * 2.0f + 34.0f;
+ 
+     // ---- reset: quiet, destructive-coloured link-button ------------------------
+     {
+@@ -2233,13 +2232,6 @@
+         drawResetLabel(label, 640.0f, y + 11.0f, 16, h2 ? Color{241, 185, 171, 255} : warn);
+         hits_.add("btn-setreset-open", px::Rect{r.x, r.y, r.width, r.height});
+     }
+-    EndScissorMode();
+-    {
+-        const float contentH = y + settingsScroll_ + 40.0f - view.y + 18.0f;
+-        settingsMax_ = std::max(0.0f, contentH - view.height);
+-        dragScrollbar(view, settingsScroll_, contentH);
+-        drawScrollbar(view, settingsScroll_, contentH, true);
+-    }
+ 
+     if (resetSettingsModal_) {
+         drawConfirmModal("set_cr_title", "set_cr_body", "btn-setreset-ok",
