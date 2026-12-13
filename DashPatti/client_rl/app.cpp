@@ -50,12 +50,16 @@ float uiScale() {
     return std::min(sw / static_cast<float>(layout::canvasWidth()), sh / kDesignH);
 }
 
+// Android IME: the whole design space rides up so the focused text field
+// stays above the keyboard (window pixels; driven in App::update).
+float gKbLift = 0.0f;
+
 Vector2 uiOffset() {
     const float s = uiScale();
     const float canvasW = static_cast<float>(layout::canvasWidth());
     return {(static_cast<float>(GetScreenWidth()) - canvasW * s) * 0.5f +
                 layout::canvasOffsetX() * s,
-            (static_cast<float>(GetScreenHeight()) - kDesignH * s) * 0.5f};
+            (static_cast<float>(GetScreenHeight()) - kDesignH * s) * 0.5f - gKbLift};
 }
 
 // Window pixels -> design-space coordinates (for hit testing and dragging).
@@ -808,6 +812,47 @@ void App::update(float dt) {
         kbShown_ = wantKeyboard;
         android::showSoftKeyboard(wantKeyboard, true);
     }
+    // Keep the focused field above the IME (10 Mahra's kbLift_): the design
+    // space rides up by just enough to clear the keyboard, smoothed so the
+    // canvas does not jump when the IME animates in.
+    {
+        float target = 0.0f;
+        std::string fieldId;
+        if (scene_ == Scene::Join && joinFocus_) fieldId = "btn-join-field";
+        if (scene_ == Scene::Settings) {
+            if (nameFocus_) fieldId = "btn-name-field";
+            else if (aiNameFocus_ >= 0)
+                fieldId = "btn-ai" + std::to_string(aiNameFocus_ + 1) + "-field";
+        }
+        const int ime = kbShown_ ? android::imeHeight() : 0;  // physical pixels
+        if (ime > 0 && !fieldId.empty()) {
+            int dw = 0, dh = 0;
+            static float physicalHeight = 0.0f;
+            if (physicalHeight <= 0.0f && android::displaySize(dw, dh))
+                physicalHeight = static_cast<float>(std::min(dw, dh));
+            // Android reports physical pixels; convert to raylib screen units.
+            const float imeScreen = physicalHeight > 0.0f
+                ? static_cast<float>(ime) * static_cast<float>(GetScreenHeight()) / physicalHeight
+                : static_cast<float>(ime);
+            const float s = uiScale();
+            const float baseY = uiOffset().y + gKbLift;  // un-lifted offset
+            for (const auto& item : hits_.items()) {  // last frame's hit map
+                if (item.first != fieldId) continue;
+                const float top = baseY + item.second.y * s;
+                const float bottom = top + item.second.h * s;
+                const float kbTop = static_cast<float>(GetScreenHeight()) - imeScreen;
+                const float margin = 16.0f * s;
+                const float need = bottom + margin - kbTop;
+                const float noGap = (baseY + kDesignH * s) - kbTop;
+                const float keepOnScreen = top - margin;
+                target = std::clamp(need, 0.0f,
+                                    std::max(0.0f, std::min(noGap, keepOnScreen)));
+                break;
+            }
+        }
+        gKbLift += (target - gKbLift) * std::min(1.0f, dt * 14.0f);
+        if (std::abs(gKbLift - target) < 0.5f) gKbLift = target;
+    }
     updateSafeInsets();
     android::setKeepScreenOn(scene_ == Scene::Gameplay);
 #endif
@@ -983,15 +1028,23 @@ void App::draw() {
         } else if (resetSettingsModal_ || resetStatsModal_) {
             resetSettingsModal_ = false;  // backdrop click dismisses the sheet
             resetStatsModal_ = false;
-        } else if (scene_ == Scene::Gameplay) {
-            int card = px::handHitTest(state_.hand.size(), state_.selected, mouse);
-            if (card >= 0) {
-                std::vector<px::HandSlot> slots = px::handSlots(state_.hand.size(), state_.selected);
-                const px::HandSlot& slot = slots[static_cast<size_t>(card)];
-                dragOffset_ = Vector2{slot.topLeft.x + 50.0f - mouse.x, slot.topLeft.y + 71.0f - mouse.y};
-                dragStart_ = mouse;
-                dragIndex_ = card;
-                dragActive_ = true;
+        } else {
+            // A press on empty space drops the text fields, so the Android
+            // keyboard closes (10 Mahra blurs on any non-field press).
+            if (nameFocus_ || aiNameFocus_ >= 0) commitNames();
+            joinFocus_ = false;
+            if (scene_ == Scene::Gameplay) {
+                int card = px::handHitTest(state_.hand.size(), state_.selected, mouse);
+                if (card >= 0) {
+                    std::vector<px::HandSlot> slots =
+                        px::handSlots(state_.hand.size(), state_.selected);
+                    const px::HandSlot& slot = slots[static_cast<size_t>(card)];
+                    dragOffset_ =
+                        Vector2{slot.topLeft.x + 50.0f - mouse.x, slot.topLeft.y + 71.0f - mouse.y};
+                    dragStart_ = mouse;
+                    dragIndex_ = card;
+                    dragActive_ = true;
+                }
             }
         }
     }
@@ -1754,27 +1807,30 @@ void App::drawSettings() {
     float y = 122.0f - settingsScroll_;
 
     // ---- group 0: your name, then the computer seats' names ------------------
-    panel(y, rowH * 2.0f);
+    panel(y, rowH * 4.0f);
     rowLabels(y, rowH, "set_name_label", "set_name_sub");
     drawTextField("btn-name", px::Rect{ctrlRight - 270.0f, y + 8.0f, 270.0f, rowH - 16.0f},
                   i18n::t("set_name_ph"), nameText_, nameFocus_);
-    if (nameFocus_) handleTextFieldKeys(nameText_, 16);
-    divider(y + rowH);
-    rowLabels(y + rowH, rowH, "set_ainames_label", "set_ainames_sub");
-    {
-        // Three compact fields side by side, the same 270 px as the name field.
-        const float fw = (270.0f - 2.0f * 6.0f) / 3.0f;
-        for (int k = 0; k < 3; ++k) {
-            bool focus = aiNameFocus_ == k;
-            const std::string ph = "AI " + std::to_string(k + 1);
-            drawTextField("btn-ai" + std::to_string(k + 1),
-                          px::Rect{ctrlRight - 270.0f + static_cast<float>(k) * (fw + 6.0f),
-                                   y + rowH + 8.0f, fw, rowH - 16.0f},
-                          ph, aiNameText_[static_cast<size_t>(k)], focus, true);
-            if (focus) handleTextFieldKeys(aiNameText_[static_cast<size_t>(k)], 16);
+    if (nameFocus_ && handleTextFieldKeys(nameText_, 16))
+        commitNames();  // Done on the IME: persist and close the keyboard
+    for (int k = 0; k < 3; ++k) {
+        const float ry = y + static_cast<float>(k + 1) * rowH;
+        divider(ry);
+        if (k == 0) {
+            rowLabels(ry, rowH, "set_ainames_label", "set_ainames_sub");
+        } else {
+            const std::string lab = "AI " + std::to_string(k + 1);
+            i18n::drawRaw(lab, panelX + padX, ry + rowH * 0.5f - 11.0f, 18, cream);
         }
+        bool focus = aiNameFocus_ == k;
+        drawTextField("btn-ai" + std::to_string(k + 1),
+                      px::Rect{ctrlRight - 270.0f, ry + 8.0f, 270.0f, rowH - 16.0f},
+                      "AI " + std::to_string(k + 1), aiNameText_[static_cast<size_t>(k)],
+                      focus);
+        if (focus && handleTextFieldKeys(aiNameText_[static_cast<size_t>(k)], 16))
+            commitNames();
     }
-    y += rowH * 2.0f + groupGap;
+    y += rowH * 4.0f + groupGap;
 
     // ---- group 1: language ---------------------------------------------------
     panel(y, rowH);
