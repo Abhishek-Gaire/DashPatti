@@ -659,6 +659,10 @@ bool App::init(int argc, char** argv) {
     sound::setSfxVolume(settings_.sfx / 100.0f);
     sound::setMusicVolume(settings_.music / 100.0f);
     nameText_ = settings_.playerName;
+    for (int k = 0; k < 3; ++k)
+        aiNameText_[static_cast<size_t>(k)] =
+            k < static_cast<int>(settings_.aiNames.size()) ? settings_.aiNames[static_cast<size_t>(k)]
+                                                           : std::string();
     statsStore_.load(stats_);
     loadCoachFlag();  // after the Android chdir, so the flag lives in internal storage
     i18n::setLang(settings_.language == "ne" ? i18n::Lang::Ne : i18n::Lang::En);
@@ -799,7 +803,7 @@ void App::update(float dt) {
         }
     }
     const bool wantKeyboard = (scene_ == Scene::Join && joinFocus_) ||
-                              (scene_ == Scene::Settings && nameFocus_);
+                              (scene_ == Scene::Settings && (nameFocus_ || aiNameFocus_ >= 0));
     if (wantKeyboard != kbShown_) {
         kbShown_ = wantKeyboard;
         android::showSoftKeyboard(wantKeyboard, true);
@@ -820,9 +824,13 @@ void App::update(float dt) {
         resetStatsModal_ = false;
         mpOpen_ = false;
     }
-    if (scene_ == Scene::HowTo || scene_ == Scene::Stats) {
-        float& sc = scene_ == Scene::HowTo ? howtoScroll_ : statsScroll_;
-        float mx = scene_ == Scene::HowTo ? howtoMax_ : statsMax_;
+    if (scene_ == Scene::HowTo || scene_ == Scene::Stats || scene_ == Scene::Settings) {
+        float& sc = scene_ == Scene::HowTo ? howtoScroll_
+                    : scene_ == Scene::Stats ? statsScroll_
+                                             : settingsScroll_;
+        float mx = scene_ == Scene::HowTo ? howtoMax_
+                   : scene_ == Scene::Stats ? statsMax_
+                                            : settingsMax_;
         sc = std::clamp(sc - GetMouseWheelMove() * 64.0f, 0.0f, mx);
         if (anyKey(KEY_DOWN) || anyKey(KEY_PAGE_DOWN)) {
             sc = std::clamp(sc + 64.0f, 0.0f, mx);
@@ -1737,15 +1745,36 @@ void App::drawSettings() {
     };
     const float rowH = 58.0f;
     const float groupGap = 10.0f;
-    float y = 122.0f;
+    // The list can outgrow the canvas (it gained rows over time): it scrolls
+    // like How To Play.  Everything below is drawn at y - settingsScroll_, so
+    // the hit map stays in screen space and needs no extra bookkeeping.
+    const Rectangle view{232.0f, 104.0f, 816.0f, 576.0f};
+    settingsScroll_ = std::clamp(settingsScroll_, 0.0f, settingsMax_);
+    beginScissorDesign(view);
+    float y = 122.0f - settingsScroll_;
 
-    // ---- group 0: your name --------------------------------------------------
-    panel(y, rowH);
+    // ---- group 0: your name, then the computer seats' names ------------------
+    panel(y, rowH * 2.0f);
     rowLabels(y, rowH, "set_name_label", "set_name_sub");
     drawTextField("btn-name", px::Rect{ctrlRight - 270.0f, y + 8.0f, 270.0f, rowH - 16.0f},
                   i18n::t("set_name_ph"), nameText_, nameFocus_);
     if (nameFocus_) handleTextFieldKeys(nameText_, 16);
-    y += rowH + groupGap;
+    divider(y + rowH);
+    rowLabels(y + rowH, rowH, "set_ainames_label", "set_ainames_sub");
+    {
+        // Three compact fields side by side, the same 270 px as the name field.
+        const float fw = (270.0f - 2.0f * 6.0f) / 3.0f;
+        for (int k = 0; k < 3; ++k) {
+            bool focus = aiNameFocus_ == k;
+            const std::string ph = "AI " + std::to_string(k + 1);
+            drawTextField("btn-ai" + std::to_string(k + 1),
+                          px::Rect{ctrlRight - 270.0f + static_cast<float>(k) * (fw + 6.0f),
+                                   y + rowH + 8.0f, fw, rowH - 16.0f},
+                          ph, aiNameText_[static_cast<size_t>(k)], focus, true);
+            if (focus) handleTextFieldKeys(aiNameText_[static_cast<size_t>(k)], 16);
+        }
+    }
+    y += rowH * 2.0f + groupGap;
 
     // ---- group 1: language ---------------------------------------------------
     panel(y, rowH);
@@ -1920,6 +1949,13 @@ void App::drawSettings() {
                            Color{warn.r, warn.g, warn.b, static_cast<unsigned char>(h2 ? 230 : 90)});
         drawResetLabel(label, 640.0f, y + 11.0f, 16, h2 ? Color{241, 185, 171, 255} : warn);
         hits_.add("btn-setreset-open", px::Rect{r.x, r.y, r.width, r.height});
+    }
+    EndScissorMode();
+    {
+        const float contentH = y + settingsScroll_ + 40.0f - view.y + 18.0f;
+        settingsMax_ = std::max(0.0f, contentH - view.height);
+        dragScrollbar(view, settingsScroll_, contentH);
+        drawScrollbar(view, settingsScroll_, contentH, true);
     }
 
     if (resetSettingsModal_) {
@@ -2768,7 +2804,7 @@ void App::drawLobby() {
                 r.label = settings_.playerName.empty() ? i18n::t("seatYou") : settings_.playerName;
                 r.wallet = stats_.coins;
             } else {
-                r.label = i18n::t(kSeatKeys[s & 3]);  // the names the table plates use
+                r.label = aiSeatLabel(s);  // the edited AI name, else the seat label
                 r.tag = "AI";
             }
             rows.push_back(r);
@@ -3072,7 +3108,8 @@ void App::drawLobbyJoin() {
 // caret and (while focused) paste/clear buttons.  The owner feeds typed input
 // through handleTextFieldKeys.
 void App::drawTextField(const std::string& idPrefix, px::Rect r,
-                        const std::string& placeholder, std::string& text, bool& focus) {
+                        const std::string& placeholder, std::string& text, bool& focus,
+                        bool compact) {
     const Color gold = px::gold();
     const Color goldHi = px::goldHi();
     const Color cream = px::cream();
@@ -3080,8 +3117,8 @@ void App::drawTextField(const std::string& idPrefix, px::Rect r,
     const Vector2 mouse = uiMouse();
     const Rectangle field{r.x, r.y, r.w, r.h};
     const bool fieldHot = CheckCollisionPointRec(mouse, field);
-    const int ts = field.height >= 50.0f ? 24 : 18;
-    const float inset = field.height >= 50.0f ? 22.0f : 14.0f;
+    const int ts = compact ? 15 : (field.height >= 50.0f ? 24 : 18);
+    const float inset = compact ? 10.0f : (field.height >= 50.0f ? 22.0f : 14.0f);
 
     // inset well: darker fill, faint inner top shadow, soft gold halo on focus
     if (focus)
@@ -3114,7 +3151,7 @@ void App::drawTextField(const std::string& idPrefix, px::Rect r,
     hits_.add(idPrefix + "-field", r);
 
     // paste / clear: small outlined pills tucked against the right edge
-    if (focus) {
+    if (focus && !compact) {
         const float ph = std::min(32.0f, field.height - 16.0f);
         const float py = field.y + (field.height - ph) * 0.5f;
         float right = field.x + field.width - 10.0f;
@@ -3156,13 +3193,37 @@ bool App::handleTextFieldKeys(std::string& text, std::size_t maxLen) {
     return false;
 }
 
-void App::commitName() {
-    if (!nameFocus_) return;
-    nameFocus_ = false;
-    const std::string clean = sanitizePlayerName(nameText_);
-    nameText_ = clean;
-    if (settings_.playerName != clean) {
-        settings_.playerName = clean;
+std::string App::aiSeatLabel(int seat) const {
+    if (seat > 0) {
+        const auto k = static_cast<std::size_t>(seat - 1);
+        if (k < settings_.aiNames.size() && !settings_.aiNames[k].empty())
+            return settings_.aiNames[k];
+    }
+    return i18n::t(kSeatKeys[seat & 3]);
+}
+
+void App::commitNames() {
+    bool changed = false;
+    if (nameFocus_) {
+        nameFocus_ = false;
+        const std::string clean = sanitizePlayerName(nameText_);
+        nameText_ = clean;
+        if (settings_.playerName != clean) {
+            settings_.playerName = clean;
+            changed = true;
+        }
+    }
+    if (aiNameFocus_ >= 0) {
+        const auto k = static_cast<size_t>(aiNameFocus_);
+        aiNameFocus_ = -1;
+        aiNameText_[k] = sanitizePlayerName(aiNameText_[k]);
+        if (settings_.aiNames.size() <= k) settings_.aiNames.resize(k + 1);
+        if (settings_.aiNames[k] != aiNameText_[k]) {
+            settings_.aiNames[k] = aiNameText_[k];
+            changed = true;
+        }
+    }
+    if (changed) {
         saveSettings();
         showToast(i18n::t("set_saved"));
     }
@@ -4053,6 +4114,7 @@ void App::startMatch() {
     state_.coins[0] = stats_.coins;
     seatNames_.assign(seats.size(), std::string());
     seatNames_[0] = settings_.playerName;
+    for (int i = 1; i < lobbySeats_; ++i) seatNames_[static_cast<size_t>(i)] = aiSeatLabel(i);
     showDeclare_ = false;
 
     Command cmd;
@@ -4272,12 +4334,13 @@ void App::updateFocus(float dt, const std::vector<int>& keys) {
     }
 
     // A focused text field owns the keys; cancel just blurs it.
-    if ((scene_ == Scene::Join && joinFocus_) || (scene_ == Scene::Settings && nameFocus_)) {
+    if ((scene_ == Scene::Join && joinFocus_) ||
+        (scene_ == Scene::Settings && (nameFocus_ || aiNameFocus_ >= 0))) {
         if (in.cancel) {
             if (scene_ == Scene::Join)
                 joinFocus_ = false;
             else
-                commitName();
+                commitNames();
         }
         return;
     }
@@ -4305,9 +4368,10 @@ void App::onClick(const std::string& id) {
     if (joinFocus_ && id != "btn-join-field" && id != "btn-join-clear" &&
         id != "btn-join-paste")
         joinFocus_ = false;
-    if (nameFocus_ && id != "btn-name-field" && id != "btn-name-clear" &&
-        id != "btn-name-paste")
-        commitName();
+    if ((nameFocus_ && id != "btn-name-field" && id != "btn-name-clear" &&
+         id != "btn-name-paste") ||
+        (aiNameFocus_ >= 0 && id.rfind("btn-ai", 0) != 0))
+        commitNames();
 
     if (id == "btn-back" || id == "btn-home" || id == "btn-coach-end") sound::play("ui_back");
     else if (id == "btn-music" || id == "btn-sfx" ||
@@ -4391,6 +4455,15 @@ void App::onClick(const std::string& id) {
     }
     if (id == "btn-join-connect") { connectJoinText(); return; }
     if (id == "btn-name-field") { nameFocus_ = true; return; }
+    if (id.rfind("btn-ai", 0) == 0 && id.size() >= 7 && id[6] >= '1' && id[6] <= '3') {
+        const int k = id[6] - '1';
+        if (aiNameFocus_ != k) {
+            commitNames();  // persist the field left behind
+            aiNameFocus_ = k;
+        }
+        nameFocus_ = false;
+        return;
+    }
     if (id == "btn-name-clear") { nameText_.clear(); return; }
     if (id == "btn-name-paste") {
         std::string pasted;
@@ -4535,6 +4608,9 @@ void App::onClick(const std::string& id) {
         settings_.aiLevel = 0;
         settings_.music = 100;
         settings_.sfx = 100;
+        settings_.aiNames.clear();
+        aiNameText_ = {};
+        aiNameFocus_ = -1;
         settings_.speed = 1.0f;  // language is kept, as in the mockup
         room_.setStake(settings_.stake);
         sound::setMusicVolume(1.0f);
@@ -4727,6 +4803,9 @@ void App::resumeGame() {
     seatNames_.assign(seats.size(), std::string());
     if (localSeat >= 0 && localSeat < static_cast<int>(seatNames_.size()))
         seatNames_[static_cast<size_t>(localSeat)] = settings_.playerName;
+    for (size_t i = 0; i < seats.size(); ++i) {
+        if (!seats[i].human) seatNames_[i] = aiSeatLabel(static_cast<int>(i));
+    }
 
     // Rebuild the client mirror from the restored session's snapshot for
     // the local seat.

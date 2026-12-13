@@ -138,6 +138,7 @@ TEST_CASE("room: the settings and the stats round-trip") {
     s.sfx = 0;
     s.speed = 1.5f;
     s.language = "ne";
+    s.aiNames = {"Ram", "", "Sita"};
     s.theme = 2;
     REQUIRE(store.save(s));
 
@@ -148,6 +149,10 @@ TEST_CASE("room: the settings and the stats round-trip") {
     CHECK(loaded.sfx == 0);
     CHECK(loaded.speed == 1.5f);
     CHECK(loaded.language == "ne");
+    REQUIRE(loaded.aiNames.size() == 3);
+    CHECK(loaded.aiNames[0] == "Ram");
+    CHECK(loaded.aiNames[1].empty());
+    CHECK(loaded.aiNames[2] == "Sita");
     CHECK(loaded.theme == 2);
 
     // Older saves stored the volumes as on/off booleans: true = full, false = off.

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -91,13 +92,17 @@ private:
     void saveSettings();
     // One reusable single-line text field (Join address, player name):
     // focus ring, blinking caret, paste/clear buttons.  -field/-paste/-clear
-    // hit ids are "<idPrefix>-field" etc.
+    // hit ids are "<idPrefix>-field" etc.  Compact fields (the AI names) skip
+    // the paste/clear pills and use a smaller type so three fit on one row.
     void drawTextField(const std::string& idPrefix, px::Rect r,
-                       const std::string& placeholder, std::string& text, bool& focus);
+                       const std::string& placeholder, std::string& text, bool& focus,
+                       bool compact = false);
     // Feeds the queued keyboard/IME characters into the focused field.
     // Returns true when Enter was pressed.
     bool handleTextFieldKeys(std::string& text, std::size_t maxLen);
-    void commitName();  // sanitize + persist the edited player name
+    void commitNames();  // sanitize + persist the edited name fields
+    // Display label of a computer seat: its edited AI name, else the seat key.
+    std::string aiSeatLabel(int seat) const;
 
     GameRoom room_;
     LoopbackTransport transport_{room_};
@@ -113,6 +118,7 @@ private:
     float insetsT_ = 0.0f;     // safe-insets refresh timer (Android)
     float howtoScroll_ = 0.0f, statsScroll_ = 0.0f;    // scroll offsets (px from top)
     float howtoMax_ = 0.0f, statsMax_ = 0.0f;          // max offsets from last draw
+    float settingsScroll_ = 0.0f, settingsMax_ = 0.0f;  // the Settings list scrolls too
     bool stakeDrag_ = false;                            // stake slider is being dragged
     bool musicDrag_ = false;                           // music volume slider drag
     bool sfxDrag_ = false;                             // effects volume slider drag
@@ -160,6 +166,8 @@ private:
     // Player name (Settings) and the names learned for each seat.
     std::string nameText_;
     bool nameFocus_ = false;
+    std::array<std::string, 3> aiNameText_;  // computer seat names being edited
+    int aiNameFocus_ = -1;                  // which AI field owns the keys (-1 = none)
     std::vector<std::string> seatNames_;
     // Join screen / remote lobby state.
     std::string joinText_;

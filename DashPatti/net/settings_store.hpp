@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 
 namespace dash {
 
@@ -11,6 +12,9 @@ struct Settings {
     int aiLevel = 0;            // computer players: 0 = Default, 1 = Monte-Carlo
     std::string language = "en";  // "en" | "ne"
     std::string playerName;      // display name sent to other players
+    // Names of the computer seats (up to three).  An empty entry falls back
+    // to the seat label (West / North / East).
+    std::vector<std::string> aiNames;
     int theme = 0;               // 0 = Classic, 1 = Midnight, 2 = Crimson
 };
 

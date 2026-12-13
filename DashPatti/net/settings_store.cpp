@@ -54,6 +54,13 @@ bool SettingsStore::load(Settings& out) const {
     if (root.has("aiLevel")) s.aiLevel = root.get("aiLevel").asInt(s.aiLevel) == 1 ? 1 : 0;
     if (root.has("language")) s.language = root.get("language").asString(s.language);
     if (root.has("playerName")) s.playerName = sanitizePlayerName(root.get("playerName").asString());
+    if (root.has("aiNames")) {
+        s.aiNames.clear();
+        for (const json::Value& v : root.get("aiNames").asArray()) {
+            if (s.aiNames.size() >= 3) break;
+            s.aiNames.push_back(sanitizePlayerName(v.asString()));
+        }
+    }
     if (root.has("theme")) s.theme = std::max(0, std::min(2, root.get("theme").asInt(s.theme)));
     if (s.language != "ne") s.language = "en";
     out = s;
@@ -69,6 +76,15 @@ bool SettingsStore::save(const Settings& settings) const {
     o["aiLevel"] = json::Value::makeNumber(settings.aiLevel);
     o["language"] = json::Value::makeString(settings.language);
     o["playerName"] = json::Value::makeString(sanitizePlayerName(settings.playerName));
+    {
+        json::Array names;
+        for (std::size_t i = 0; i < 3; ++i) {
+            names.push_back(json::Value::makeString(
+                i < settings.aiNames.size() ? sanitizePlayerName(settings.aiNames[i])
+                                            : std::string()));
+        }
+        o["aiNames"] = json::Value::makeArray(names);
+    }
     o["theme"] = json::Value::makeNumber(std::max(0, std::min(2, settings.theme)));
     std::ofstream out(path_);
     if (!out) return false;
