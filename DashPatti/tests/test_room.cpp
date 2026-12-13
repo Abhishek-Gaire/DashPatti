@@ -134,8 +134,8 @@ TEST_CASE("room: the settings and the stats round-trip") {
     SettingsStore store("test_settings.json");
     Settings s;
     s.stake = 250;
-    s.music = false;
-    s.sfx = true;
+    s.music = 40;
+    s.sfx = 0;
     s.speed = 1.5f;
     s.language = "ne";
     s.theme = 2;
@@ -144,11 +144,22 @@ TEST_CASE("room: the settings and the stats round-trip") {
     Settings loaded;
     REQUIRE(store.load(loaded));
     CHECK(loaded.stake == 250);
-    CHECK(loaded.music == false);
-    CHECK(loaded.sfx == true);
+    CHECK(loaded.music == 40);
+    CHECK(loaded.sfx == 0);
     CHECK(loaded.speed == 1.5f);
     CHECK(loaded.language == "ne");
     CHECK(loaded.theme == 2);
+
+    // Older saves stored the volumes as on/off booleans: true = full, false = off.
+    {
+        std::ofstream legacy("test_settings_legacy.json");
+        legacy << R"({"music":false,"sfx":true})";
+    }
+    SettingsStore legacyStore("test_settings_legacy.json");
+    Settings legacy;
+    REQUIRE(legacyStore.load(legacy));
+    CHECK(legacy.music == 0);
+    CHECK(legacy.sfx == 100);
 
     StatsStore statsStore("test_stats.json");
     Stats stats;

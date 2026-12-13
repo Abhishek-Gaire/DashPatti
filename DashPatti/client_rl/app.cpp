@@ -655,9 +655,9 @@ bool App::init(int argc, char** argv) {
     i18n::init();
     card_art::init();
     sound::init();
-    sound::setSfxEnabled(settings_.sfx);
-    sound::setMusicEnabled(settings_.music);
     settingsStore_.load(settings_);
+    sound::setSfxVolume(settings_.sfx / 100.0f);
+    sound::setMusicVolume(settings_.music / 100.0f);
     nameText_ = settings_.playerName;
     statsStore_.load(stats_);
     loadCoachFlag();  // after the Android chdir, so the flag lives in internal storage
@@ -1735,27 +1735,6 @@ void App::drawSettings() {
             pen += widths[i];
         }
     };
-    auto toggle = [&](float y, float h, bool on, const char* id) {
-        const float tw = 54.0f, th = 30.0f;
-        float tx = ctrlRight - tw, ty = y + (h - th) * 0.5f;
-        Rectangle r{tx, ty, tw, th};
-        bool h2 = hot(Rectangle{tx - 6.0f, ty - 6.0f, tw + 12.0f, th + 12.0f});
-        if (on) {
-            gradientRounded(r, th * 0.5f, goldHi, gold, px::goldDark());
-        } else {
-            px::rounded(r, th * 0.5f, Color{0, 0, 0, 80});
-        }
-        px::roundedOutline(r, th * 0.5f, 1.0f,
-                           h2 ? goldHi
-                              : (on ? Color{gold.r, gold.g, gold.b, 255}
-                                    : Color{cream.r, cream.g, cream.b, 70}));
-        float kr = 11.0f;
-        float kx = on ? tx + tw - 4.0f - kr : tx + 4.0f + kr;
-        DrawCircleV(Vector2{kx, ty + th * 0.5f + 1.0f}, kr, Color{0, 0, 0, 60});
-        DrawCircleV(Vector2{kx, ty + th * 0.5f}, kr, on ? ink : Color{cream.r, cream.g, cream.b, 200});
-        hits_.add(id, px::Rect{tx - 6.0f, ty - 6.0f, tw + 12.0f, th + 12.0f});
-    };
-
     const float rowH = 58.0f;
     const float groupGap = 10.0f;
     float y = 122.0f;
@@ -1869,13 +1848,64 @@ void App::drawSettings() {
     }
     y += stakeH + 2.0f * rowH + groupGap;
 
-    // ---- group 3: sound -------------------------------------------------------
+    // ---- group 3: sound (volume sliders, 0..100, saved on release) ----------
     panel(y, rowH * 2.0f);
-    rowLabels(y, rowH, "music", "set_music_sub");
-    toggle(y, rowH, settings_.music, "btn-music");
-    divider(y + rowH);
-    rowLabels(y + rowH, rowH, "sfx", "set_sfx_sub");
-    toggle(y + rowH, rowH, settings_.sfx, "btn-sfx");
+    {
+        auto volumeSlider = [&](float ry, int& value, bool& drag, const char* id) {
+            const float boxW = 270.0f, boxX = ctrlRight - boxW;
+            const std::string val = std::to_string(value) + "%";
+            const float vw = i18n::widthRaw(val, 20);
+            i18n::drawRaw(val, ctrlRight - vw, ry + 6.0f, 20, goldHi);
+            const float trackY = ry + 30.0f;
+            const Vector2 m = mouse;
+            const bool inside = !modal && m.x >= boxX - 8.0f && m.x <= boxX + boxW + 8.0f &&
+                                m.y >= trackY - 12.0f && m.y <= trackY + 16.0f;
+            if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && inside) drag = true;
+            if (drag) {
+                // Following the pointer even off the thin track is the point:
+                // a drag that drifts vertically keeps sliding.
+                const float p = std::clamp((m.x - boxX) / boxW, 0.0f, 1.0f);
+                const int v = static_cast<int>(std::lround(p * 100.0f));
+                if (v != value) {
+                    value = v;
+                    sound::setSfxVolume(settings_.sfx / 100.0f);
+                    sound::setMusicVolume(settings_.music / 100.0f);
+                }
+                if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+                    drag = false;
+                    saveSettings();
+                    showToast(i18n::t("set_saved"));
+                }
+            }
+            const float prop = value / 100.0f;
+            px::rounded(Rectangle{boxX, trackY, boxW, 6.0f}, 3.0f, Color{243, 232, 207, 34});
+            for (int k = 0; k <= 4; ++k) {
+                const float tx = boxX + boxW * static_cast<float>(k) / 4.0f;
+                DrawRectangleRec(Rectangle{tx - 0.5f, trackY + 11.0f, 1.0f, 4.0f},
+                                 Color{cream.r, cream.g, cream.b, 60});
+            }
+            if (prop > 0.0f) px::rounded(Rectangle{boxX, trackY, boxW * prop, 6.0f}, 3.0f, gold);
+            const float thumbX = boxX + boxW * prop;
+            const bool thumbHot = inside || drag;
+            const float tr = thumbHot ? 12.5f : 11.0f;
+            const Vector2 tc{thumbX, trackY + 3.0f};
+            DrawCircleV(Vector2{tc.x, tc.y + 2.0f}, tr, Color{0, 0, 0, 80});
+            DrawCircleV(tc, tr, goldHi);
+            DrawCircleV(tc, 4.0f, px::goldDark());
+            const Color endTone{cream.r, cream.g, cream.b, 110};
+            i18n::drawRaw("0", boxX, trackY + 17.0f, 12, endTone);
+            const float ew = i18n::widthRaw("100", 12);
+            i18n::drawRaw("100", boxX + boxW - ew, trackY + 17.0f, 12, endTone);
+            // The percentage label is the mute toggle (keyboard/click); the
+            // track below stays a pure drag so the two never fight.
+            hits_.add(id, px::Rect{ctrlRight - 90.0f, ry + 1.0f, 90.0f, 22.0f});
+        };
+        rowLabels(y, rowH, "music", "set_music_sub");
+        volumeSlider(y, settings_.music, musicDrag_, "btn-music");
+        divider(y + rowH);
+        rowLabels(y + rowH, rowH, "sfx", "set_sfx_sub");
+        volumeSlider(y + rowH, settings_.sfx, sfxDrag_, "btn-sfx");
+    }
     y += rowH * 2.0f + 20.0f;
 
     // ---- reset: quiet, destructive-coloured link-button ------------------------
@@ -4453,16 +4483,19 @@ void App::onClick(const std::string& id) {
         saveSettings();
         return;
     }
-    if (id == "btn-music") {
-        settings_.music = !settings_.music;
-        sound::setMusicEnabled(settings_.music);
-        saveSettings();
-        showToast(i18n::t("set_saved"));
-        return;
-    }
-    if (id == "btn-sfx") {
-        settings_.sfx = !settings_.sfx;
-        sound::setSfxEnabled(settings_.sfx);
+    if (id == "btn-music" || id == "btn-sfx") {
+        // The percentage label is the mute toggle: 0 <-> the last volume.
+        const bool music = id == "btn-music";
+        int& v = music ? settings_.music : settings_.sfx;
+        int& last = music ? musicLast_ : sfxLast_;
+        if (v > 0) {
+            last = v;
+            v = 0;
+        } else {
+            v = last > 0 ? last : 100;
+        }
+        sound::setSfxVolume(settings_.sfx / 100.0f);
+        sound::setMusicVolume(settings_.music / 100.0f);
         saveSettings();
         showToast(i18n::t("set_saved"));
         return;
@@ -4500,12 +4533,12 @@ void App::onClick(const std::string& id) {
     if (id == "btn-setreset-ok") {
         settings_.stake = 200;
         settings_.aiLevel = 0;
-        settings_.music = true;
-        settings_.sfx = true;
+        settings_.music = 100;
+        settings_.sfx = 100;
         settings_.speed = 1.0f;  // language is kept, as in the mockup
         room_.setStake(settings_.stake);
-        sound::setMusicEnabled(true);
-        sound::setSfxEnabled(true);
+        sound::setMusicVolume(1.0f);
+        sound::setSfxVolume(1.0f);
         room_.setAnimationSpeed(1.0f);
         room_.setAiPlayouts(std::max(30, static_cast<int>(kMcPlayouts)));
         saveSettings();

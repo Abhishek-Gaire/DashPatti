@@ -38,8 +38,18 @@ bool SettingsStore::load(Settings& out) const {
     if (root.type != json::Value::Type::Object) return false;
     Settings s;
     if (root.has("stake")) s.stake = std::min(kStakeMax, std::max(kStakeMin, root.get("stake").asInt(s.stake)));
-    if (root.has("music")) s.music = root.get("music").asBool(s.music);
-    if (root.has("sfx")) s.sfx = root.get("sfx").asBool(s.sfx);
+    // Volumes are 0..100; older saves stored them as on/off booleans.
+    auto loadVolume = [&root](const char* key, int& out) {
+        if (!root.has(key)) return;
+        const json::Value& v = root.get(key);
+        if (v.type == json::Value::Type::Bool) {
+            out = v.asBool() ? 100 : 0;
+        } else if (v.type == json::Value::Type::Number) {
+            out = std::min(100, std::max(0, v.asInt()));
+        }
+    };
+    loadVolume("music", s.music);
+    loadVolume("sfx", s.sfx);
     if (root.has("speed")) s.speed = static_cast<float>(root.get("speed").asDouble(s.speed));
     if (root.has("aiLevel")) s.aiLevel = root.get("aiLevel").asInt(s.aiLevel) == 1 ? 1 : 0;
     if (root.has("language")) s.language = root.get("language").asString(s.language);
@@ -53,8 +63,8 @@ bool SettingsStore::load(Settings& out) const {
 bool SettingsStore::save(const Settings& settings) const {
     json::Object o;
     o["stake"] = json::Value::makeNumber(settings.stake);
-    o["music"] = json::Value::makeBool(settings.music);
-    o["sfx"] = json::Value::makeBool(settings.sfx);
+    o["music"] = json::Value::makeNumber(std::min(100, std::max(0, settings.music)));
+    o["sfx"] = json::Value::makeNumber(std::min(100, std::max(0, settings.sfx)));
     o["speed"] = json::Value::makeNumber(settings.speed);
     o["aiLevel"] = json::Value::makeNumber(settings.aiLevel);
     o["language"] = json::Value::makeString(settings.language);

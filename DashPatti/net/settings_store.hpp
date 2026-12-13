@@ -5,9 +5,9 @@ namespace dash {
 
 struct Settings {
     int stake = 100;
-    bool music = true;
-    bool sfx = true;
-    float speed = 1.0f;         // 0.5 .. 2.0
+    int music = 100;           // music volume, 0 .. 100 (0 = off)
+    int sfx = 100;             // effect volume, 0 .. 100 (0 = off)
+    float speed = 1.0f;        // 0.5 .. 2.0
     int aiLevel = 0;            // computer players: 0 = Default, 1 = Monte-Carlo
     std::string language = "en";  // "en" | "ne"
     std::string playerName;      // display name sent to other players

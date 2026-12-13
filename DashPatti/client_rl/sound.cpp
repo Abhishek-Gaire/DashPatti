@@ -16,8 +16,8 @@ std::map<const char*, std::vector<unsigned char>> g_decoded;
 Music g_music{};
 bool g_musicReady = false;
 bool g_available = false;
-bool g_sfxEnabled = true;
-bool g_musicEnabled = true;
+float g_sfxVolume = 1.0f;
+float g_musicVolume = 1.0f;
 
 std::vector<unsigned char> decodeBase64(const char* text) {
     static const char* alphabet =
@@ -96,9 +96,10 @@ void shutdown() {
 bool available() { return g_available; }
 
 void play(const std::string& key) {
-    if (!g_available || !g_sfxEnabled) return;
+    if (!g_available || g_sfxVolume <= 0.0f) return;
     auto it = g_sounds.find(key);
     if (it == g_sounds.end()) return;
+    SetSoundVolume(it->second, g_sfxVolume);
     PlaySound(it->second);
 }
 
@@ -110,16 +111,17 @@ void playVariation(const char* prefix, int count) {
     play(std::string(prefix) + "_" + std::to_string(variant));
 }
 
-void setSfxEnabled(bool enabled) {
-    // play() already gates effects; do not touch the master volume here, or
-    // toggling SFX would also mute the music stream.
-    g_sfxEnabled = enabled;
+void setSfxVolume(float volume) {
+    // play() applies it per sound; never touch the master volume, or the
+    // effects slider would also mute the music stream.
+    g_sfxVolume = volume < 0.0f ? 0.0f : (volume > 1.0f ? 1.0f : volume);
 }
 
-void setMusicEnabled(bool enabled) {
-    g_musicEnabled = enabled;
+void setMusicVolume(float volume) {
+    g_musicVolume = volume < 0.0f ? 0.0f : (volume > 1.0f ? 1.0f : volume);
     if (!g_available || !g_musicReady) return;
-    if (enabled) {
+    SetMusicVolume(g_music, g_musicVolume);
+    if (g_musicVolume > 0.0f) {
         PlayMusicStream(g_music);
     } else {
         StopMusicStream(g_music);
@@ -128,7 +130,7 @@ void setMusicEnabled(bool enabled) {
 
 void update() {
     if (!g_available || !g_musicReady) return;
-    if (g_musicEnabled) {
+    if (g_musicVolume > 0.0f) {
         UpdateMusicStream(g_music);
         if (!IsMusicStreamPlaying(g_music)) PlayMusicStream(g_music);
     }

@@ -114,6 +114,9 @@ private:
     float howtoScroll_ = 0.0f, statsScroll_ = 0.0f;    // scroll offsets (px from top)
     float howtoMax_ = 0.0f, statsMax_ = 0.0f;          // max offsets from last draw
     bool stakeDrag_ = false;                            // stake slider is being dragged
+    bool musicDrag_ = false;                           // music volume slider drag
+    bool sfxDrag_ = false;                             // effects volume slider drag
+    int musicLast_ = 100, sfxLast_ = 100;               // last non-zero volume (mute toggle)
     bool resetSettingsModal_ = false, resetStatsModal_ = false;
     std::string toastText_;                             // bottom toast (settings/stats)
     float toastUntil_ = -1.0f;
