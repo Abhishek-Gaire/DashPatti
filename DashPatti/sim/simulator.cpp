@@ -47,7 +47,8 @@ MatchResult Simulator::runMatch() {
         int guard = 0;
         while (s.roundWinner() < 0 && guard++ < 2000) {
             const int seat = s.currentSeat();
-            AiAction action = policies[static_cast<size_t>(seat)]->chooseAction(s, seat);
+            AiView view(s, seat);
+            AiAction action = policies[static_cast<size_t>(seat)]->chooseAction(view);
             if (action.type == AiAction::Type::Declare) {
                 assert(s.declare(seat, action.plan) && "the AI declared an illegal hand");
             } else if (action.type == AiAction::Type::Draw) {

@@ -27,11 +27,20 @@ struct AiAction {                 // exactly three kinds of move
 };
 
 class AiPolicy {
-    virtual AiAction chooseAction(const GameSession& view, int seat) = 0;
-    virtual int hintDiscard(const GameSession& view, int seat) const;  // see "Hint"
+    virtual AiAction chooseAction(const AiView& view) = 0;
+    virtual int hintDiscard(const AiView& view) const;  // see "Hint"
 };
 std::unique_ptr<AiPolicy> makeAi(AiLevel lvl, uint64_t seed, int playouts = kMcPlayouts);
 ```
+
+`AiView` is the restricted read-only view (roadmap item #11): it carries
+only the data the policies legitimately use — the deciding seat, its own
+hand, the maal rank, the discard pile count and top card, the pickup
+restriction (`pickupCardId`) and the seat count. A view is built from a
+session with the `AiView(const GameSession&, int seat)` constructor.
+The full `GameSession` is reachable only through the view's
+non-owning `session` pointer, which the Monte-Carlo policy dereferences
+solely to clone sessions for playout simulations.
 
 - **Settings:** `settings.aiLevel` (Settings screen, 0 = Default,
   1 = Monte-Carlo) is applied to *every* computer seat, in local matches
@@ -217,15 +226,15 @@ forbids consuming the policy RNG (the base implementation does not).
 
 ## Fairness invariants
 
-- Policies are handed the full `GameSession` in-process — the
-  "own hand + public events only" rule is enforced **by convention and
-  code audit, not by types**. Both implementations only read their own
-  seat's hand, the maal rank, the discard pile (top card / count), are
-  told the pickup restriction, and peek at `seatCount` for bounds
-  checks. Monte-Carlo additionally resamples hidden cards from the
-  public-count pool, so its decisions cannot depend on the true hidden
-  assignment. A restricted view type that makes this structural is a
-  roadmap candidate (see `ROADMAP_FROM_10MAHRA.md`).
+- Policies are handed an `AiView` (roadmap item #11): the "own hand +
+  public events only" rule is now **structural**. The view carries only
+  the deciding seat, its own hand, the maal rank, the discard pile
+  (top card / count), the pickup restriction, and the seat count for
+  bounds checks. Both implementations only read those. Monte-Carlo
+  additionally resamples hidden cards from the public-count pool, so
+  its decisions cannot depend on the true hidden assignment; it reaches
+  the full session only through the view's non-owning `session`
+  pointer, to clone sessions for playout simulations.
 - The room routes each seat's private events only to that seat; AI
   seats acting through the room change nothing about this.
 

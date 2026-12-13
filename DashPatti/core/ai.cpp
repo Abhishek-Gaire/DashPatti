@@ -70,9 +70,19 @@ int chooseDiscardIndex(const std::vector<Card>& hand, int maalRank, int forbidde
 
 int handValue(const std::vector<Card>& hand, int maalRank) { return scoreHand(hand, maalRank); }
 
-int AiPolicy::hintDiscard(const GameSession& view, int seat) const {
-    if (seat < 0 || seat >= view.seatCount()) return -1;
-    return chooseDiscardIndex(view.hand(seat), view.maalRank(), view.pickupCardId());
+int AiPolicy::hintDiscard(const AiView& view) const {
+    if (view.seat < 0 || view.seat >= view.seatCount) return -1;
+    return chooseDiscardIndex(view.hand, view.maalRank, view.pickupCardId);
+}
+
+AiView::AiView(const GameSession& s, int seat_) : hand(s.hand(seat_)) {
+    seat = seat_;
+    maalRank = s.maalRank();
+    discardCount = s.discardCount();
+    topDiscard = s.topDiscard();
+    pickupCardId = s.pickupCardId();
+    seatCount = s.seatCount();
+    session = &s;  // for Monte-Carlo playout clones only
 }
 
 namespace {
@@ -85,9 +95,9 @@ public:
 
     AiLevel level() const override { return AiLevel::Default; }
 
-    AiAction chooseAction(const GameSession& view, int seat) override {
-        const std::vector<Card>& hand = view.hand(seat);
-        const int maal = view.maalRank();
+    AiAction chooseAction(const AiView& view) override {
+        const std::vector<Card>& hand = view.hand;
+        const int maal = view.maalRank;
 
         if (static_cast<int>(hand.size()) == kCardsPerHand + 1) {
             MeldPlan plan;
@@ -99,15 +109,15 @@ public:
             }
             AiAction a;
             a.type = AiAction::Type::Discard;
-            a.cardIndex = chooseDiscardIndex(hand, maal, view.pickupCardId());
+            a.cardIndex = chooseDiscardIndex(hand, maal, view.pickupCardId);
             return a;
         }
 
         AiAction a;
         a.type = AiAction::Type::Draw;
         a.fromDiscard = false;
-        if (view.discardCount() > 0) {
-            Card top = *view.topDiscard();
+        if (view.discardCount > 0) {
+            Card top = *view.topDiscard;
             std::vector<Card> with = hand;
             with.push_back(top);
             int gain = scoreHand(with, maal) - scoreHand(hand, maal);
@@ -137,9 +147,10 @@ public:
 
     AiLevel level() const override { return AiLevel::MonteCarlo; }
 
-    AiAction chooseAction(const GameSession& view, int seat) override {
-        const std::vector<Card>& hand = view.hand(seat);
-        const int maal = view.maalRank();
+    AiAction chooseAction(const AiView& view) override {
+        const int seat = view.seat;
+        const std::vector<Card>& hand = view.hand;
+        const int maal = view.maalRank;
 
         if (static_cast<int>(hand.size()) == kCardsPerHand + 1) {
             MeldPlan plan;
@@ -149,11 +160,14 @@ public:
                 a.plan = plan;
                 return a;
             }
-            std::vector<int> candidates = discardCandidates(hand, maal, view.pickupCardId());
+            std::vector<int> candidates = discardCandidates(hand, maal, view.pickupCardId);
+            // The simulations clone the full session (view.session); the
+            // view only restricts what the decisions read.
+            const GameSession& base = *view.session;
             double best = -1.0;
             int bestIdx = candidates.empty() ? 0 : candidates.front();
             for (int idx : candidates) {
-                double w = winRateAfterDiscard(view, seat, idx);
+                double w = winRateAfterDiscard(base, seat, idx);
                 if (w > best) {
                     best = w;
                     bestIdx = idx;
@@ -165,8 +179,9 @@ public:
             return a;
         }
 
-        double stockRate = winRateAfterDraw(view, seat, false);
-        double discardRate = view.discardCount() > 0 ? winRateAfterDraw(view, seat, true) : -1.0;
+        const GameSession& base = *view.session;
+        double stockRate = winRateAfterDraw(base, seat, false);
+        double discardRate = view.discardCount > 0 ? winRateAfterDraw(base, seat, true) : -1.0;
         AiAction a;
         a.type = AiAction::Type::Draw;
         a.fromDiscard = discardRate > stockRate;
@@ -191,8 +206,8 @@ private:
         return out;
     }
 
-    GameSession makeSim(const GameSession& view, int seat) {
-        GameSession sim = view;
+    GameSession makeSim(const GameSession& base, int seat) {
+        GameSession sim = base;
         sim.shuffleHiddenCards(seat, rng_());
         return sim;
     }
@@ -205,11 +220,11 @@ private:
         if (!state.empty() && rngFromText(state[0], rng_)) return;
     }
 
-    double winRateAfterDraw(const GameSession& view, int seat, bool fromDiscard) {
+    double winRateAfterDraw(const GameSession& base, int seat, bool fromDiscard) {
         int wins = 0;
         int runs = 0;
         for (int i = 0; i < playouts_; ++i) {
-            GameSession sim = makeSim(view, seat);
+            GameSession sim = makeSim(base, seat);
             if (!sim.draw(seat, fromDiscard ? DrawSource::Discard : DrawSource::Stock)) continue;
             int idx = chooseDiscardIndex(sim.hand(seat), sim.maalRank(), sim.pickupCardId());
             if (idx < 0 || !sim.discard(seat, idx)) continue;
@@ -219,13 +234,13 @@ private:
         return runs ? static_cast<double>(wins) / runs : 0.0;
     }
 
-    double winRateAfterDiscard(const GameSession& view, int seat, int cardIndex) {
+    double winRateAfterDiscard(const GameSession& base, int seat, int cardIndex) {
         int wins = 0;
         int runs = 0;
         for (int i = 0; i < playouts_; ++i) {
             // The view is already post-draw (11 cards): discard the
             // candidate directly in the determinized clone.
-            GameSession sim = makeSim(view, seat);
+            GameSession sim = makeSim(base, seat);
             if (!sim.discard(seat, cardIndex)) continue;
             ++runs;
             if (playout(sim, seat)) ++wins;

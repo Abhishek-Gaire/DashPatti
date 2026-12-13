@@ -158,11 +158,12 @@ TEST_CASE("ai: the just-picked discard is never the chosen discard") {
         REQUIRE(static_cast<int>(s.hand(second).size()) == 11);
 
         auto policy = makeAi(AiLevel::Default, 999);
-        const int hint = policy->hintDiscard(s, second);
+        const AiView view(s, second);
+        const int hint = policy->hintDiscard(view);
         REQUIRE(hint >= 0);
         CHECK(cardId(s.hand(second)[static_cast<size_t>(hint)]) != picked);
 
-        const AiAction a = policy->chooseAction(s, second);
+        const AiAction a = policy->chooseAction(view);
         if (a.type == AiAction::Type::Discard) {
             CHECK(a.cardIndex >= 0);
             CHECK(cardId(s.hand(second)[static_cast<size_t>(a.cardIndex)]) != picked);
@@ -180,18 +181,19 @@ TEST_CASE("ai: Default is deterministic and a hint does not perturb it") {
     const int seat = s.currentSeat();
 
     auto p1 = makeAi(AiLevel::Default, 123);
-    const AiAction a1 = p1->chooseAction(s, seat);
-    const AiAction a2 = p1->chooseAction(s, seat);
+    const AiView view(s, seat);
+    const AiAction a1 = p1->chooseAction(view);
+    const AiAction a2 = p1->chooseAction(view);
     CHECK(sameAction(a1, a2));
 
     // Asking for a hint must not change the policy's next action.
-    (void)p1->hintDiscard(s, seat);
-    const AiAction a3 = p1->chooseAction(s, seat);
+    (void)p1->hintDiscard(view);
+    const AiAction a3 = p1->chooseAction(view);
     CHECK(sameAction(a1, a3));
 
     // A fresh policy with the same seed makes the same decision.
     auto p2 = makeAi(AiLevel::Default, 123);
-    CHECK(sameAction(a1, p2->chooseAction(s, seat)));
+    CHECK(sameAction(a1, p2->chooseAction(view)));
 }
 
 TEST_CASE("ai: Monte-Carlo is deterministic for a fixed seed") {
@@ -202,7 +204,24 @@ TEST_CASE("ai: Monte-Carlo is deterministic for a fixed seed") {
 
     auto m1 = makeAi(AiLevel::MonteCarlo, 555, 30);
     auto m2 = makeAi(AiLevel::MonteCarlo, 555, 30);
-    const AiAction a1 = m1->chooseAction(s, seat);
-    const AiAction a2 = m2->chooseAction(copy, seat);
+    const AiView view1(s, seat);
+    const AiView view2(copy, seat);
+    const AiAction a1 = m1->chooseAction(view1);
+    const AiAction a2 = m2->chooseAction(view2);
     CHECK(sameAction(a1, a2));
+}
+
+TEST_CASE("ai: the AiView carries only the restricted data") {
+    GameSession s;
+    s.newMatch(5, 2, 100);
+    const int seat = s.currentSeat();
+    AiView v(s, seat);
+    CHECK(v.seat == seat);
+    CHECK(v.hand == s.hand(seat));
+    CHECK(v.maalRank == s.maalRank());
+    CHECK(v.discardCount == s.discardCount());
+    CHECK(v.topDiscard == s.topDiscard());
+    CHECK(v.pickupCardId == s.pickupCardId());
+    CHECK(v.seatCount == s.seatCount());
+    CHECK(v.session == &s);
 }

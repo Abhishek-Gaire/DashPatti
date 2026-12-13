@@ -210,7 +210,8 @@ TEST_CASE("core: the AI plays a legal round") {
     auto ai = makeAi(AiLevel::Default, 11, 40);
     for (int turn = 0; turn < 300 && s.roundWinner() < 0; ++turn) {
         int seat = s.currentSeat();
-        AiAction act = ai->chooseAction(s, seat);
+        const AiView view(s, seat);
+        AiAction act = ai->chooseAction(view);
         if (act.type == AiAction::Type::Declare) {
             REQUIRE(s.declare(seat, act.plan));
             break;

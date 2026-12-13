@@ -286,8 +286,9 @@ void GameRoom::handle(const Command& cmd) {
             emit(ev, cmd.seat);
             return;
         }
+        const AiView view(session_, cmd.seat);
         const int idx =
-            policies_[static_cast<size_t>(cmd.seat)]->hintDiscard(session_, cmd.seat);
+            policies_[static_cast<size_t>(cmd.seat)]->hintDiscard(view);
         Event ev;
         ev.type = "hint";
         ev.seat = cmd.seat;
@@ -479,7 +480,8 @@ void GameRoom::runAiIfNeeded() {
     // timeout handed over (timeoutSeat_); that one is played by the AI.
     if (isHuman(seat) && timeoutSeat_ != seat) return;
     if (seat < 0 || seat >= static_cast<int>(policies_.size())) return;
-    AiAction action = policies_[static_cast<size_t>(seat)]->chooseAction(session_, seat);
+    AiView view(session_, seat);
+    AiAction action = policies_[static_cast<size_t>(seat)]->chooseAction(view);
     applyAiAction(action, seat);
 }
 
