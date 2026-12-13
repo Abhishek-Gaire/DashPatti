@@ -498,16 +498,19 @@ void drawMiniCard(const MiniCard& c, float x, float y, bool drawIt) {
     if (!drawIt) return;
     const float w = 58.0f, h = 82.0f;
     Rectangle r{x, y, w, h};
-    if (c.kind == 1) {  // maal: gold gradient face with the rank on it
-        gradientRounded(r, 6.0f, px::goldHi(), px::gold(), px::goldDark());
-        drawCentered(miniCardLabel(c), x + w * 0.5f, y + 33.0f, 17, px::ink());
-        return;
-    }
+    px::rounded(Rectangle{x + 2.0f, y + 4.0f, w, h}, 6.0f, Color{0, 0, 0, 80});  // shadow
     Color tint = c.kind == 2 ? Color{255, 255, 255, 115} : WHITE;
     Card card{c.rank, c.suit};
     if (!card_art::draw(card, r, tint)) {
         px::rounded(r, 6.0f, tint.a < 255 ? Color{243, 232, 207, tint.a} : theme::cardFace());
         drawCentered(miniCardLabel(c), x + w * 0.5f, y + 33.0f, 17, theme::suitChar(c.suit));
+    }
+    if (c.kind == 1) {  // maal
+        px::roundedOutline(Rectangle{x - 2.0f, y - 2.0f, w + 4.0f, h + 4.0f}, 8.0f, 3.0f,
+                           px::gold());
+        const Rectangle badge{x + (w - 44.0f) * 0.5f, y - 9.0f, 44.0f, 17.0f};
+        px::rounded(badge, 8.5f, px::goldHi());
+        drawCentered("MAAL", x + w * 0.5f, badge.y + 2.0f, 11, px::ink());
     }
     if (c.kind == 3) {
         px::roundedOutline(Rectangle{x - 3.0f, y - 3.0f, w + 6.0f, h + 6.0f}, 8.0f, 3.0f,
@@ -521,6 +524,7 @@ float layoutExamples(const std::vector<ExGroup>& groups, float x, float y, float
                      bool drawIt) {
     const float cardW = 58.0f, cardH = 82.0f, cardGap = 6.0f, groupGap = 28.0f,
                 rowGap = 14.0f;
+    const float pad = 14.0f;  // inside each group's tray
     float cursorX = x, lineY = y, lineH = 0.0f;
     for (const ExGroup& g : groups) {
         float cardsW = g.cards.empty()
@@ -531,24 +535,25 @@ float layoutExamples(const std::vector<ExGroup>& groups, float x, float y, float
         std::vector<RichLine> tagLines = richWrap(tag, 300.0f, 16);
         float tagW = 0.0f;
         for (const RichLine& ln : tagLines) tagW = std::max(tagW, ln.width);
-        float groupW = std::max(cardsW, tagW);
-        float groupH = cardH + 10.0f + static_cast<float>(tagLines.size()) * 26.0f;
+        float groupW = std::max(cardsW, tagW) + 2.0f * pad;
+        float groupH = cardH + 10.0f + static_cast<float>(tagLines.size()) * 26.0f + 2.0f * pad;
         if (cursorX > x && cursorX + groupW > x + maxW) {
             cursorX = x;
             lineY += lineH + rowGap;  // tighter than the sideways gap
             lineH = 0.0f;
         }
         if (drawIt) {
+            px::rounded(Rectangle{cursorX, lineY, groupW, groupH}, 12.0f, Color{0, 0, 0, 65});
             float cardsX = cursorX + (groupW - cardsW) * 0.5f;
             for (size_t i = 0; i < g.cards.size(); ++i) {
                 drawMiniCard(g.cards[i], cardsX + static_cast<float>(i) * (cardW + cardGap),
-                             lineY, true);
+                             lineY + pad, true);
             }
             float tagX = cursorX + (groupW - tagW) * 0.5f;
             Color cream = px::cream();
-            drawRich(tag, tagX, lineY + cardH + 10.0f, tagW, 16, 26.0f, cream, true, true);
+            drawRich(tag, tagX, lineY + pad + cardH + 10.0f, tagW, 16, 26.0f, cream, true, true);
         }
-        cursorX += groupW + groupGap;
+        cursorX += groupW + groupGap - pad;
         lineH = std::max(lineH, groupH);
     }
     return (lineY + lineH) - y;
@@ -2665,9 +2670,9 @@ void App::drawHowTo() {
     Color cream = px::cream();
     Color paraTone = cream;  // full-opacity cream: body copy reads clearly on the felt
 
-    // 816 wide, still centred: leaves a gutter right of the cards for the scrollbar
-    const Rectangle view{232.0f, 76.0f, 816.0f, 596.0f};
-    const float cardX = 244.0f, cardW = 792.0f, inX = 264.0f, inW = 752.0f;
+    // 936 wide, still centred: leaves a gutter right of the cards for the scrollbar
+    const Rectangle view{172.0f, 88.0f, 936.0f, 592.0f};
+    const float cardX = 184.0f, cardW = 912.0f, inX = 216.0f, inW = 848.0f;
 
     // Example groups (mini cards; kind 1 = maal gold, 2 = dimmed faltu, 3 = pure ring)
     std::vector<ExGroup> ex1 = {
@@ -2713,30 +2718,31 @@ void App::drawHowTo() {
                                 cream, false, false);
     };
     const float tableH = tblRow + 4.0f * tblRow;
-    const float headH = 56.0f;  // padding 12 + heading 28 + margin 16
+    const float headH = 74.0f;  // badge row + divider + margin
     float ruleH[6];
-    ruleH[0] = headH + paraH("howto_r1_p") + 10.0f +
+    ruleH[0] = headH + paraH("howto_r1_p") + 18.0f +
                layoutExamples(ex1, inX, 0.0f, inW, false) + 10.0f;
-    ruleH[1] = headH + paraH("howto_r2_p") + 10.0f;
+    ruleH[1] = headH + paraH("howto_r2_p") + 18.0f;
     ruleH[2] = headH + paraH("howto_r3_p") + 10.0f +
                layoutExamples(ex3, inX, inX, inW, false) + 10.0f + callH("howto_r3_call") +
                10.0f;
     ruleH[3] = headH + paraH("howto_r4_p1") + 6.0f + paraH("howto_r4_p2") + 10.0f +
                layoutExamples(ex4, inX, 0.0f, inW, false) + 10.0f + callH("howto_r4_call") +
                10.0f;
-    ruleH[4] = headH + paraH("howto_r5_p") + 10.0f;
+    ruleH[4] = headH + paraH("howto_r5_p") + 18.0f;
     ruleH[5] = headH + paraH("howto_r6_p") + 8.0f + tableH + 10.0f;
 
     float relY[6];
     float cursor = 4.0f;
     for (int i = 0; i < 6; ++i) {
         relY[i] = cursor;
-        cursor += ruleH[i] + 8.0f;
+        ruleH[i] += 8.0f;  // breathing room under the content
+        cursor += ruleH[i] + 16.0f;
     }
     // A coached game can be replayed any time (it also runs by itself in a
     // brand-new player's first game).
     const float coachBtnH = 54.0f;
-    const float coachBtnRel = cursor - 8.0f + 16.0f;
+    const float coachBtnRel = cursor + 4.0f;
     float contentH = coachBtnRel + coachBtnH + 10.0f;
     howtoMax_ = std::max(0.0f, contentH - view.height);
     howtoScroll_ = std::clamp(howtoScroll_, 0.0f, howtoMax_);
@@ -2751,13 +2757,19 @@ void App::drawHowTo() {
     for (int i = 0; i < 6; ++i) {
         float cy = view.y + relY[i] - howtoScroll_;
         Rectangle card{cardX, cy, cardW, ruleH[i]};
-        px::rounded(card, 12.0f, Color{4, 16, 17, 205});
-        px::roundedOutline(card, 12.0f, 1.5f, Color{gold.r, gold.g, gold.b, 140});
-        float numW = i18n::widthRaw(kNums[i], 28);
-        i18n::drawRaw(kNums[i], inX, cy + 10.0f, 28, gold);
-        i18n::drawRaw(i18n::t(kHeadKeys[i]), inX + numW + 14.0f, cy + 13.0f, 24, px::goldHi());
-        DrawRectangleRec(Rectangle{inX, cy + headH - 8.0f, inW, 1.0f},
-                         Color{gold.r, gold.g, gold.b, 50});
+        px::rounded(Rectangle{card.x + 3.0f, card.y + 6.0f, card.width - 6.0f, card.height}, 18.0f,
+                    Color{0, 0, 0, 65});
+        px::rounded(card, 18.0f, Color{5, 22, 22, 215});
+        px::roundedOutline(card, 18.0f, 1.0f, Color{gold.r, gold.g, gold.b, 80});
+        // rule number in a gold badge beside the heading
+        const Vector2 badge{inX + 20.0f, cy + 32.0f};
+        DrawCircleV(badge, 20.0f, gold);
+        DrawRing(badge, 22.0f, 23.5f, 0.0f, 360.0f, 40, Color{gold.r, gold.g, gold.b, 90});
+        float numW = i18n::widthRaw(kNums[i], 24);
+        i18n::drawRaw(kNums[i], badge.x - numW * 0.5f, badge.y - 14.0f, 24, px::ink());
+        i18n::drawRaw(i18n::t(kHeadKeys[i]), inX + 58.0f, cy + 19.0f, 24, px::goldHi());
+        DrawRectangleRec(Rectangle{inX, cy + 62.0f, inW, 1.0f},
+                         Color{gold.r, gold.g, gold.b, 45});
         float py = cy + headH;
         auto drawPara = [&](const char* key, float textY) {
             return drawRich(i18n::t(key), inX, textY, inW, paraSize, paraLine, paraTone, false,
