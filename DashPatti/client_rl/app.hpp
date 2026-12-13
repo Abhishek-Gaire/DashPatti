@@ -10,6 +10,7 @@
 
 #include "anim.hpp"
 #include "client_state.hpp"
+#include "coach.hpp"
 #include "input.hpp"
 #include "core/card.hpp"
 #include "net/discovery.hpp"
@@ -121,6 +122,18 @@ private:
     bool resumePending_ = false;   // a snapshot.json exists
     bool resumeOpen_ = false;     // the "Continue / New game" modal is up
     json::Value resumeSnapshot_;  // the loaded room snapshot
+    // First-game coach (client_rl/coach.*): shown in a new player's first
+    // game and replayable from How To Play. `seen` lives in a local flag file
+    // (tutorial_seen), not in the host settings.
+    bool coachActive_ = false;     // coach panel showing in the current game
+    bool coachSeen_ = false;       // the player has had the coach before
+    bool coachSaved_ = false;      // the flag file already says "seen"
+    bool coachSawGameplay_ = false;  // the coached game has actually started
+    std::string coachHintKey_;    // one auto-hint per turn
+    CoachTip coachTip_;           // advice for this frame
+    void loadCoachFlag();
+    void saveCoachFlag();
+    void updateCoach();
     int walletBeforeMatch_ = 0;                         // coins at startMatch, for the record delta
     bool matchOverPending_ = false;                     // record written when the coins event lands
     std::vector<int> matchRoundWinners_;                // this match's round winners, in order

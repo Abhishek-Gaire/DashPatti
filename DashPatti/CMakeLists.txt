@@ -82,6 +82,7 @@ if(DASHPATTI_BUILD_RAYLIB)
         client_rl/main.cpp
         client_rl/app.cpp
         client_rl/client_state.cpp
+        client_rl/coach.cpp
         client_rl/card_view.cpp
         client_rl/card_art.cpp
         client_rl/i18n.cpp

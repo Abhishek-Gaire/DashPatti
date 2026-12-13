@@ -362,6 +362,106 @@ void hintButton(const GameplayView& v, HitMap& hits) {
     hits.add("btn-hint", Rect{r.x, r.y, r.width, r.height});
 }
 
+// --------------------------------------------------------------- coach --
+std::vector<std::string> wrapText(const std::string& s, int size, float maxW) {
+    std::vector<std::string> lines;
+    std::string line, word;
+    auto flush = [&] {
+        if (word.empty()) return;
+        const std::string cand = line.empty() ? word : line + " " + word;
+        if (!line.empty() && textW(cand, size) > maxW) {
+            lines.push_back(line);
+            line = word;
+        } else {
+            line = cand;
+        }
+        word.clear();
+    };
+    for (char c : s) {
+        if (c == ' ') flush();
+        else word.push_back(c);
+    }
+    flush();
+    if (!line.empty()) lines.push_back(line);
+    if (lines.empty()) lines.push_back(s);
+    return lines;
+}
+
+// First-game coach: a small non-blocking card on the felt, to the left of the
+// East stack and under the East plate, so it covers neither the piles nor the
+// hands. What to do now, what not to do, and a live maal/goal line.
+void coachPanel(const GameplayView& v, HitMap& hits) {
+    if (!v.coachOn) return;
+    const int titleSize = 16, bodySize = 13, chipSize = 11, statSize = 11, btnSize = 12;
+    const float pad = 12.0f, pw = 304.0f;
+    const std::string doLab = tr("coach_do"), dontLab = tr("coach_dont");
+    const std::string endLab = tr("coach_end");
+    const float chipW = std::max(textW(doLab, chipSize), textW(dontLab, chipSize)) + 12.0f;
+    const float tw = pw - 2.0f * pad - chipW - 8.0f;
+    const std::vector<std::string> doLines = wrapText(v.coachDo, bodySize, tw);
+    const std::vector<std::string> dontLines =
+        v.coachDont.empty() ? std::vector<std::string>{}
+                            : wrapText(v.coachDont, bodySize, tw);
+    const std::vector<std::string> statLines = wrapText(v.coachStats, statSize, pw - 2.0f * pad);
+    const float lineH = 17.0f, titleH = 20.0f;
+    const float bh = 26.0f, bw = textW(endLab, btnSize) + 24.0f;
+    float h = pad + titleH + 6.0f + static_cast<float>(doLines.size()) * lineH;
+    if (!dontLines.empty()) h += 8.0f + static_cast<float>(dontLines.size()) * lineH;
+    h += 8.0f + 1.0f + 6.0f + static_cast<float>(statLines.size()) * 14.0f;
+    h += 8.0f + bh + pad;
+
+    // Right of the table, left of the East stack, under the East plate.
+    const Rectangle canvas = layout::canvasRect();
+    const float rightEdge = canvas.x + canvas.width - layout::safeInsets().right;
+    const float fanX = std::min(1234.0f + layout::tableSideShift(), rightEdge - 30.0f);
+    const float x = std::max(canvas.x + layout::safeInsets().left + 8.0f,
+                             fanX - 44.0f - 12.0f - pw);
+    const float y = 250.0f;
+    const Rectangle r{x, y, pw, h};
+    rounded(Rectangle{r.x + 2.0f, r.y + 4.0f, r.width, r.height}, 12.0f, Color{0, 0, 0, 70});
+    rounded(r, 12.0f, Color{5, 20, 20, 235});
+    roundedOutline(r, 12.0f, 1.5f, Color{gold().r, gold().g, gold().b, 190});
+
+    float cy = y + pad;
+    text(v.coachTitle, x + pad, cy, titleSize, goldHi());
+    cy += titleH + 6.0f;
+    auto block = [&](const std::string& label, Color col,
+                    const std::vector<std::string>& lines) {
+        if (lines.empty()) return;
+        const float cw = textW(label, chipSize) + 12.0f, chH = 16.0f;
+        rounded(Rectangle{x + pad, cy + 1.0f, cw, chH}, chH / 2.0f,
+                Color{col.r, col.g, col.b, 45});
+        roundedOutline(Rectangle{x + pad, cy + 1.0f, cw, chH}, chH / 2.0f, 1.0f,
+                       Color{col.r, col.g, col.b, 200});
+        textCenter(label, x + pad + cw / 2.0f, cy + 3.0f, chipSize, col);
+        float ty = cy;
+        for (const std::string& line : lines) {
+            text(line, x + pad + chipW + 8.0f, ty, bodySize, Color{cream().r, cream().g, cream().b, 240});
+            ty += lineH;
+        }
+        cy = std::max(ty, cy + chH);
+    };
+    block(doLab, ok(), doLines);
+    if (!dontLines.empty()) {
+        cy += 8.0f;
+        block(dontLab, Color{255, 138, 128, 255}, dontLines);
+    }
+    cy += 8.0f;
+    DrawRectangle(static_cast<int>(x + pad), static_cast<int>(cy), static_cast<int>(pw - 2.0f * pad), 1,
+                  Color{gold().r, gold().g, gold().b, 90});
+    cy += 7.0f;
+    for (const std::string& line : statLines) {
+        text(line, x + pad, cy, statSize, Color{cream().r, cream().g, cream().b, 170});
+        cy += 14.0f;
+    }
+    cy += 8.0f;
+    const Rectangle b{x + pw - pad - bw, cy, bw, bh};
+    rounded(b, 8.0f, Color{8, 30, 30, 220});
+    roundedOutline(b, 8.0f, 1.0f, Color{gold().r, gold().g, gold().b, 160});
+    textCenter(endLab, b.x + b.width / 2.0f, b.y + 6.0f, btnSize, goldHi());
+    hits.add("btn-coach-end", Rect{b.x, b.y, b.width, b.height});
+}
+
 void leaveButton(HitMap& hits) {
     const Rectangle canvas = layout::canvasRect();
     const float cx = canvas.x + canvas.width - layout::safeInsets().right - 55.0f;
@@ -467,6 +567,7 @@ void gameplay(const GameplayView& view, HitMap& hits) {
     hintButton(view, hits);
     declareButton(view, hits);
     leaveButton(hits);
+    coachPanel(view, hits);
 }
 
 void gameplayShutdown() { styleShutdown(); }

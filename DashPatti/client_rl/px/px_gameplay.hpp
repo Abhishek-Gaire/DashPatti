@@ -55,6 +55,14 @@ struct GameplayView {
     int draggingCard = -1;  // hand index that follows the pointer
     Vector2 dragPos{};      // its centre while dragged
     int hiddenCard = -1;    // hand index hidden while its card flies
+
+    // First-game coach panel (client_rl/coach.cpp): advice text for this
+    // frame, shown when coachOn. Purely informational - it blocks nothing.
+    bool coachOn = false;
+    std::string coachTitle;
+    std::string coachDo;
+    std::string coachDont;
+    std::string coachStats;
 };
 
 // Geometry of one card of the fanned hand.  The hand is laid out exactly like

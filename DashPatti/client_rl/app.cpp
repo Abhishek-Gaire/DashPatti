@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 
 #include "client_rl/card_art.hpp"
 #include "client_rl/i18n.hpp"
@@ -641,6 +643,9 @@ bool App::init(int argc, char** argv) {
         }
         break;
     }
+    // Escape belongs to the UI (close modals, drop the coach), not to the
+    // window: raylib's default exit key would quit on the same press.
+    SetExitKey(KEY_NULL);
     SetTargetFPS(60);
 #ifdef PLATFORM_ANDROID
     android::installLifecycleHooks();  // keep-screen-on across pause/resume
@@ -655,6 +660,7 @@ bool App::init(int argc, char** argv) {
     settingsStore_.load(settings_);
     nameText_ = settings_.playerName;
     statsStore_.load(stats_);
+    loadCoachFlag();  // after the Android chdir, so the flag lives in internal storage
     i18n::setLang(settings_.language == "ne" ? i18n::Lang::Ne : i18n::Lang::En);
     px::applyTheme(settings_.theme);
 
@@ -824,7 +830,67 @@ void App::update(float dt) {
             sc = std::clamp(sc - 64.0f, 0.0f, mx);
         }
     }
+    updateCoach();
     updateFocus(dt, keys);
+}
+
+// The coach flag is client-local (no host protocol change), a relative path
+// like settings.json: the working directory on desktop, the app's internal
+// data dir on Android (chdir in init).
+namespace {
+constexpr const char* kCoachFlagFile = "tutorial_seen";
+}
+
+void App::loadCoachFlag() {
+    std::error_code ec;
+    coachSaved_ = std::filesystem::exists(kCoachFlagFile, ec);
+    coachSeen_ = coachSaved_;
+}
+
+void App::saveCoachFlag() {
+    if (coachSaved_) return;
+    std::ofstream out(kCoachFlagFile, std::ios::trunc);
+    if (out << "1\n") coachSaved_ = true;
+}
+
+// Per-frame coach bookkeeping: persist the "seen" flag, switch the coach on
+// for a brand-new player's first game, end it with the round or when leaving,
+// and ask the host for one suggested card per discard turn.
+void App::updateCoach() {
+    if (coachSeen_) saveCoachFlag();
+    const bool inGame = scene_ == Scene::Gameplay;
+    if (inGame) coachSawGameplay_ = true;
+    if (!coachActive_ && inGame && !coachSeen_ && stats_.rounds == 0) {
+        coachActive_ = true;  // first game ever (How To Play can also request it)
+        coachSeen_ = true;
+    }
+    const bool over = state_.phase == Phase::RoundOver ||
+                      state_.phase == Phase::MatchOver || state_.matchOver ||
+                      state_.roundWinner >= 0;
+    if (coachActive_ && ((coachSawGameplay_ && !inGame) || over)) {
+        coachActive_ = false;  // the coached game ended or was left
+        coachTip_ = CoachTip{};
+    }
+    if (!inGame) coachSawGameplay_ = false;
+    if (!coachActive_) return;
+    coachTip_ = coachTip(state_);
+    // One suggested card per discard turn. Skip the tail of the turn: past the
+    // idle timeout the host's AI finishes it, and a hint racing that end would
+    // come back as a "no hint right now" error toast.
+    if (coachTip_.wantsHint && state_.hintIndex < 0 && !state_.spectating() &&
+        state_.turnElapsed < kHumanTurnTimeout - 2.0f) {
+        const std::string key = std::to_string(state_.roundNo) + ":" +
+                                std::to_string(state_.currentSeat) + ":" +
+                                std::to_string(state_.hand.size()) + ":" +
+                                std::to_string(state_.discardPile.size());
+        if (key != coachHintKey_) {
+            coachHintKey_ = key;
+            Command cmd;
+            cmd.type = "hint";
+            cmd.seat = state_.localSeat;
+            sendCommand(cmd);
+        }
+    }
 }
 
 void App::saveSettings() {
@@ -2322,7 +2388,11 @@ void App::drawHowTo() {
         relY[i] = cursor;
         cursor += ruleH[i] + 8.0f;
     }
-    float contentH = cursor - 8.0f + 10.0f;
+    // A coached game can be replayed any time (it also runs by itself in a
+    // brand-new player's first game).
+    const float coachBtnH = 54.0f;
+    const float coachBtnRel = cursor - 8.0f + 16.0f;
+    float contentH = coachBtnRel + coachBtnH + 10.0f;
     howtoMax_ = std::max(0.0f, contentH - view.height);
     howtoScroll_ = std::clamp(howtoScroll_, 0.0f, howtoMax_);
     dragScrollbar(view, howtoScroll_, contentH);
@@ -2402,6 +2472,18 @@ void App::drawHowTo() {
                 }
             }
         }
+    }
+    {   // coached game replay
+        Rectangle b{inX, view.y + coachBtnRel - howtoScroll_, inW, coachBtnH};
+        const bool visible = b.y + b.height > view.y && b.y < view.y + view.height;
+        px::rounded(Rectangle{b.x + 2.0f, b.y + 4.0f, b.width - 4.0f, b.height}, 14.0f,
+                    Color{0, 0, 0, 70});
+        px::rounded(b, 14.0f, px::gold());
+        px::roundedOutline(b, 14.0f, 1.0f, px::goldHi());
+        const std::string label = i18n::t("howto_coach");
+        i18n::drawRaw(label, b.x + (b.width - i18n::widthRaw(label, 22)) * 0.5f,
+                      b.y + 15.0f, 22, px::ink());
+        if (visible) hits_.add("btn-howto-coach", px::Rect{b.x, b.y, b.width, b.height});
     }
     EndScissorMode();
     drawScrollbar(view, howtoScroll_, contentH, true);
@@ -3308,6 +3390,13 @@ void App::drawGameplay() {
     view.canHint = !spectating && state_.ourTurn() && state_.phase == Phase::AwaitDiscard;
     view.hintCard = state_.hintIndex;
     view.message = state_.message;
+    if (coachActive_ && coachTip_.situation != CoachSituation::None) {
+        view.coachOn = true;
+        view.coachTitle = coachTip_.title;
+        view.coachDo = coachTip_.doText;
+        view.coachDont = coachTip_.dontText;
+        view.coachStats = coachTip_.stats;
+    }
     if (dragActive_) {
         Vector2 mouse = uiMouse();
         view.draggingCard = dragIndex_;
@@ -4190,7 +4279,7 @@ void App::onClick(const std::string& id) {
         id != "btn-name-paste")
         commitName();
 
-    if (id == "btn-back" || id == "btn-home") sound::play("ui_back");
+    if (id == "btn-back" || id == "btn-home" || id == "btn-coach-end") sound::play("ui_back");
     else if (id == "btn-music" || id == "btn-sfx" ||
              id.rfind("btn-language", 0) == 0 || id.rfind("btn-speed-", 0) == 0 ||
              id.rfind("btn-table-", 0) == 0 || id.rfind("btn-ailevel-", 0) == 0 ||
@@ -4210,6 +4299,18 @@ void App::onClick(const std::string& id) {
     if (id == "btn-settings") { scene_ = Scene::Settings; return; }
     if (id == "btn-stats") { scene_ = Scene::Stats; statsScroll_ = 0.0f; return; }
     if (id == "btn-howto") { scene_ = Scene::HowTo; howtoScroll_ = 0.0f; return; }
+    if (id == "btn-coach-end") {
+        coachActive_ = false;
+        coachTip_ = CoachTip{};
+        return;
+    }
+    if (id == "btn-howto-coach") {
+        // Replay the coached first game: on with the next match.
+        coachActive_ = true;
+        coachSeen_ = true;
+        scene_ = Scene::Lobby;
+        return;
+    }
     if (id == "btn-quit") { quit_ = true; return; }
     if (id == "btn-profile") {
         profileReturn_ = scene_;

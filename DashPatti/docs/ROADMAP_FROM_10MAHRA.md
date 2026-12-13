@@ -76,6 +76,17 @@ All landed 2026-12-11:
   `GameSession`; the Monte-Carlo policy reaches the full session only
   through the view's non-owning `session` pointer to clone sessions for
   playouts. No behavior change (all existing AI tests pass).
+- **First-game coach (upstream 1.1.x)** — `client_rl/coach.{hpp,cpp}`:
+  situation-aware DO / DON'T advice in a non-blocking panel during a new
+  player's first game (draw, discard, declare, watch turns), with the
+  host's suggested card auto-requested once per discard turn. Turns on
+  for a brand-new player (no finished rounds) and replays from How To
+  Play; the seen flag is the local `tutorial_seen` file, not a host
+  setting. Adapted from upstream `caf1d39`/`89cd458`/`2e8fdae` to
+  DashPatti's rummy rules and HitMap UI. The upstream music/SFX slider
+  drag fix (`df10251`) has no counterpart here: those settings are
+  toggles and the stake slider already captures its drag.
+  `SetExitKey(KEY_NULL)` keeps Escape for the UI instead of quitting.
 
 ---
 
