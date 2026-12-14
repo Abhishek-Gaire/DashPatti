@@ -56,5 +56,16 @@ inline Rectangle canvasRect() {
     return {-canvasOffsetX(), 0, static_cast<float>(canvasWidth()), kCanvasDesignH};
 }
 
+// Canvas edges in design coordinates. Corner-anchored chrome (header chips,
+// back buttons, footers, modal backdrops) must anchor here, NOT to the fixed
+// 0/1280 design edges: on a wider-than-16:9 screen the design space is
+// centred inside the canvas, so 0/1280 anchoring leaves items inset from
+// the frame (which follows canvasRect()) by canvasOffsetX().
+inline float canvasLeft() { return canvasRect().x; }
+inline float canvasRight() {
+    const Rectangle c = canvasRect();
+    return c.x + c.width;
+}
+
 }  // namespace layout
 }  // namespace dash

@@ -4,12 +4,22 @@
 // candidate list and bilinear filtering for downscaled sprites.
 #include "text_atlas.hpp"
 
+#include <cstdio>
 #include <vector>
 
 #include "text_atlas_data.hpp"
 
 namespace dash {
 namespace {
+
+// fopen-based probe, not raylib FileExists(): access() cannot see inside
+// the APK on Android, while raylib's fopen() shim opens assets there.
+bool fileExists(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
 
 std::size_t utf8Len(const std::string& s, std::size_t i) {
     const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -52,7 +62,7 @@ bool TextAtlas::load() {
     };
     if (!path_.empty() && tryLoad(path_.c_str())) return true;
     for (const char* path : candidates) {
-        if (!FileExists(path)) continue;
+        if (!fileExists(path)) continue;
         if (tryLoad(path)) return true;
     }
     return false;

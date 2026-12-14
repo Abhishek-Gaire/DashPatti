@@ -1,5 +1,6 @@
 #include "card_art.hpp"
 
+#include <cstdio>
 #include <vector>
 
 namespace dash::card_art {
@@ -27,6 +28,17 @@ std::string fileNameFor(const Card& c) {
     return std::string(suitName(c.suit)) + "_" + rankName(c.rank) + ".png";
 }
 
+// fopen-based probe, not raylib FileExists(): that is access()-based and
+// cannot see inside the APK on Android, where raylib's fopen() shim opens
+// assets directly (same pattern as i18n.cpp). With access() every candidate
+// failed on Android and all cards silently fell back to procedural art.
+bool fileExists(const std::string& path) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
 std::string findCardsDir(const std::string& assetDir) {
     std::vector<std::string> candidates;
     if (!assetDir.empty()) {
@@ -38,13 +50,13 @@ std::string findCardsDir(const std::string& assetDir) {
     candidates.push_back("assets/cards");
     candidates.push_back("cards");
     for (const std::string& dir : candidates) {
-        if (FileExists((dir + "/back.png").c_str())) return dir;
+        if (fileExists(dir + "/back.png")) return dir;
     }
     return "";
 }
 
 Texture2D load(const std::string& path) {
-    if (!FileExists(path.c_str())) return Texture2D{};
+    if (!fileExists(path)) return Texture2D{};
     Texture2D tex = LoadTexture(path.c_str());
     if (tex.id != 0) SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR);
     return tex;

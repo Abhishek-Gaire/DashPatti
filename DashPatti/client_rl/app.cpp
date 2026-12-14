@@ -694,13 +694,22 @@ Rectangle drawPlayerChip(const std::string& name, int matchWins, float left, flo
     return chip;
 }
 
+// fopen-based probe, not raylib FileExists(): access() cannot see inside
+// the APK on Android, while raylib's fopen() shim opens assets there.
+bool pathReadable(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
 // The same brand icon used for the window, loaded as a texture for the splash.
 Texture2D loadBrandTexture() {
     for (const char* path : {"assets/icons/window_icon_256.png",
                              "../assets/icons/window_icon_256.png",
                              "client_rl/assets/icons/window_icon_256.png",
                              "icons/window_icon_256.png"}) {  // APK assets root
-        if (!FileExists(path)) continue;
+        if (!pathReadable(path)) continue;
         Image img = LoadImage(path);
         if (!IsImageValid(img)) continue;
         Texture2D tex = LoadTextureFromImage(img);
@@ -737,7 +746,25 @@ bool App::init(int argc, char** argv) {
 #endif
 
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_WINDOW_RESIZABLE);
-    InitWindow(1280, 720, "DashPatti - 10 Patti");
+    int windowW = static_cast<int>(kDesignW), windowH = static_cast<int>(kDesignH);
+#ifdef PLATFORM_ANDROID
+    // On Android GetScreenWidth()/GetScreenHeight() return the InitWindow
+    // size, not the display size, and raylib centres that surface inside a
+    // display-aspect buffer with side bars. Passing the real display size
+    // here is what lets layout::canvasWidth()/uiScale() (and the wood/gold
+    // frame in drawTableBackground, which follows canvasRect()) actually
+    // span corner to corner. The activity is landscape-locked, so keep
+    // w >= h even if queried before the rotation settles.
+    {
+        int dw = 0, dh = 0;
+        if (android::displaySize(dw, dh) && dw > 0 && dh > 0) {
+            if (dw < dh) std::swap(dw, dh);
+            windowW = dw;
+            windowH = dh;
+        }
+    }
+#endif
+    InitWindow(windowW, windowH, "DashPatti - 10 Patti");
     // The layout is designed for a 1280x720 canvas, so the window may be
     // maximised or made fullscreen freely but never dragged smaller than that
     // (unless the monitor itself is smaller, so the window still fits).
@@ -751,7 +778,7 @@ bool App::init(int argc, char** argv) {
     // Window icon from the shipped brand assets; harmless if not installed.
     for (const char* path : {"assets/icons/window_icon_256.png",
                              "../assets/icons/window_icon_256.png"}) {
-        if (!FileExists(path)) continue;
+        if (!pathReadable(path)) continue;
         Image icon = LoadImage(path);
         if (IsImageValid(icon)) {
             SetWindowIcon(icon);
@@ -1329,9 +1356,10 @@ void App::renderSplash(float dt) {
                  Color{px::gold().r, px::gold().g, px::gold().b, A(235 * breathe)});
     }
 
-    i18n::drawRaw("v1.0 - 10 Patti", 32, 686, 13,
+    i18n::drawRaw("v1.0 - 10 Patti", layout::canvasLeft() + 32, 686, 13,
                   Color{px::cream().r, px::cream().g, px::cream().b, A(150)});
-    i18n::drawRaw("Powered by raylib", 1280 - 32 - i18n::widthRaw("Powered by raylib", 13), 686, 13,
+    i18n::drawRaw("Powered by raylib",
+                  layout::canvasRight() - 32 - i18n::widthRaw("Powered by raylib", 13), 686, 13,
                   Color{px::cream().r, px::cream().g, px::cream().b, A(150)});
     endDesignSpace();
     EndDrawing();
@@ -1376,21 +1404,23 @@ void App::drawHome() {
     auto hovered = [&](Rectangle r) { return !covered && CheckCollisionPointRec(mouse, r); };
 
     // ---- drifting suit ghosts behind everything (.suit-bg, 26s alternate) --
-    drawSuitGhost("\xe2\x99\xa0", -30.0f, 45.0f, 360.0f, 0.0f);  // spade, top left
+    drawSuitGhost("\xe2\x99\xa0", layout::canvasLeft() - 30.0f, 45.0f, 360.0f, 0.0f);  // spade, top left
     {
         float w = i18n::widthRaw("\xe2\x99\xa5", 360);
-        drawSuitGhost("\xe2\x99\xa5", 1280.0f + 30.0f - w, 720.0f - 35.0f - 360.0f, 360.0f, 13.0f);
+        drawSuitGhost("\xe2\x99\xa5", layout::canvasRight() + 30.0f - w,
+                      720.0f - 35.0f - 360.0f, 360.0f, 13.0f);
     }
 
     // ---- header: player chip (left) and coin chip (right) open the profile --
     {
-        const float chipRight = 1280.0f - 24.0f - layout::safeInsets().right;
+        const float chipRight = layout::canvasRight() - 24.0f - layout::safeInsets().right;
         float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
         hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
 
         // vertically centred on the coin chip (centre y = 39.5)
         const Rectangle pc = drawPlayerChip(settings_.playerName, stats_.matchWins,
-                                            24.0f + layout::safeInsets().left, 16.5f, mouse,
+                                            layout::canvasLeft() + 24.0f + layout::safeInsets().left,
+                                            16.5f, mouse,
                                             !covered);
         hits_.add("btn-profile", px::Rect{pc.x, pc.y, pc.width, pc.height});
     }
@@ -1709,8 +1739,8 @@ void App::drawHome() {
         const int fs = 14;
         const float inset = 24.0f;
         const float yBase = 684.0f;
-        const float leftEdge = inset + layout::safeInsets().left;
-        const float rightEdge = 1280.0f - inset - layout::safeInsets().right;
+        const float leftEdge = layout::canvasLeft() + inset + layout::safeInsets().left;
+        const float rightEdge = layout::canvasRight() - inset - layout::safeInsets().right;
 
         const std::string ver = "v0.1.0";
         i18n::drawRaw(ver, leftEdge, yBase, fs, dim);
@@ -1756,9 +1786,9 @@ void App::drawHome() {
     // its own hint, so nothing floats between buttons. Pops in over 180 ms.
     if (mpOpen_) {
         const float t = smooth01((now - mpOpenAt_) / 0.18f);
-        DrawRectangleRec(Rectangle{0, 0, 1280, 720},
-                         Color{3, 10, 10, static_cast<unsigned char>(205.0f * t)});
-        hits_.add("btn-mp-back", px::Rect{0, 0, 1280, 720});  // backdrop closes (under sheet)
+        const Rectangle canvas = layout::canvasRect();
+        DrawRectangleRec(canvas, Color{3, 10, 10, static_cast<unsigned char>(205.0f * t)});
+        hits_.add("btn-mp-back", px::Rect{canvas.x, canvas.y, canvas.width, canvas.height});  // backdrop closes (under sheet)
 
         struct MpItem {
             const char* id;
@@ -1893,7 +1923,7 @@ void App::drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle
     // Round back button (44px), hover-lit; vertically aligned with the coin chip.
     // Inset by the gesture-bar/notch safe area on Android (layout.hpp).
     const layout::SafeInsets insets = layout::safeInsets();
-    const Vector2 c{60.0f + insets.left, 40.0f};
+    const Vector2 c{layout::canvasLeft() + 60.0f + insets.left, 40.0f};
     const float r = 22.0f;
     bool hot = CheckCollisionPointCircle(uiMouse(), c, r + 4.0f);
     DrawCircleV(c, r, hot ? Color{18, 58, 56, 215} : Color{5, 20, 20, 150});
@@ -1904,10 +1934,10 @@ void App::drawScreenHeader(const char* titleKey, bool showChip, bool centerTitle
     if (centerTitle) {
         drawTrackedCentered(i18n::t(titleKey), 640.0f, c.y - 17.0f, 28, gold, 1.0f);
     } else {
-        drawTrackedLeft(i18n::t(titleKey), 98.0f, c.y - 16.0f, 26, gold, 0.5f);
+        drawTrackedLeft(i18n::t(titleKey), layout::canvasLeft() + 98.0f, c.y - 16.0f, 26, gold, 0.5f);
     }
     if (showChip) {
-        const float chipRight = 1280.0f - 24.0f - insets.right;
+        const float chipRight = layout::canvasRight() - 24.0f - insets.right;
         float chipX = drawCoinChip(stats_.coins, chipRight, 22.0f, 35.0f, 17);
         hits_.add("btn-profile", px::Rect{chipX, 22.0f, chipRight - chipX, 35.0f});
     }
@@ -1928,9 +1958,10 @@ void App::drawConfirmModal(const char* titleKey, const char* bodyKey, const char
                            false, false);
     float sheetH = 30.0f + 34.0f + 8.0f + bodyH + 20.0f + 54.0f + 30.0f;
     float sheetY = (720.0f - sheetH) * 0.5f;
-    DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{3, 10, 10, 184});
+    const Rectangle canvas = layout::canvasRect();
+    DrawRectangleRec(canvas, Color{3, 10, 10, 184});
     // The backdrop shares the cancel id: clicking outside dismisses the sheet.
-    hits_.add(cancelId, px::Rect{0, 0, 1280, 720});
+    hits_.add(cancelId, px::Rect{canvas.x, canvas.y, canvas.width, canvas.height});
     Rectangle sheet{sheetX, sheetY, sheetW, sheetH};
     gradientRounded(sheet, 20.0f, Color{18, 63, 61, 255}, Color{18, 63, 61, 255},
                     Color{10, 42, 43, 255});
@@ -1959,7 +1990,7 @@ void App::drawConfirmModal(const char* titleKey, const char* bodyKey, const char
 // stake + speed | sound: music + effects) with hairline dividers instead of
 // five separate cards; segmented controls share one track; quiet reset link.
 void App::drawSettings() {
-    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawSuitGhost("\xe2\x99\xa6", layout::canvasLeft() - 26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
     drawScreenHeader("settings_title", false, true);  // centred title, no coin chip
 
     const Color gold = px::gold();
@@ -2255,7 +2286,7 @@ void App::drawSettings() {
 // hairlines instead of eight boxes; the history table uses sentence-case
 // headers, a result dot and right-aligned coins; quiet reset link-button.
 void App::drawStats() {
-    drawSuitGhost("\xe2\x99\xa3", 1280.0f + 26.0f - i18n::widthRaw("\xe2\x99\xa3", 300),
+    drawSuitGhost("\xe2\x99\xa3", layout::canvasRight() + 26.0f - i18n::widthRaw("\xe2\x99\xa3", 300),
                   72.0f, 300.0f, 9.0f);
     drawScreenHeader("stats_title", false, true);  // centred title, no coin chip
 
@@ -2551,7 +2582,7 @@ void App::drawStats() {
 // Player identity and the coin wallet, opened from the coin chip: the balance
 // up front, the lifetime coin summary below and shortcuts into Settings/Stats.
 void App::drawProfile() {
-    drawSuitGhost("\xe2\x99\xa0", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 5.0f);
+    drawSuitGhost("\xe2\x99\xa0", layout::canvasLeft() - 26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 5.0f);
     drawScreenHeader("home_brand", false, true);  // centred like Settings/Stats
 
     Color goldHi = px::goldHi();
@@ -2659,10 +2690,10 @@ void App::drawProfile() {
 // ----------------------------------------------------------------- how to --
 
 void App::drawHowTo() {
-    drawSuitGhost("\xe2\x99\xa5", -26.0f, 43.0f, 300.0f, 0.0f);
+    drawSuitGhost("\xe2\x99\xa5", layout::canvasLeft() - 26.0f, 43.0f, 300.0f, 0.0f);
     {
         float w = i18n::widthRaw("\xe2\x99\xa0", 300);
-        drawSuitGhost("\xe2\x99\xa0", 1280.0f + 26.0f - w, 720.0f - 29.0f - 300.0f, 300.0f, 14.0f);
+        drawSuitGhost("\xe2\x99\xa0", layout::canvasRight() + 26.0f - w, 720.0f - 29.0f - 300.0f, 300.0f, 14.0f);
     }
     drawScreenHeader("howto_title", false, true);   // centred, like Settings/Stats
 
@@ -2952,7 +2983,7 @@ float drawStatusLine(const std::string& text, float x, float y, int size, Color 
 // backdrop, a deep-teal gradient card with a hairline gold edge.
 
 void drawSheet(Rectangle sheet) {
-    DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{3, 10, 10, 190});
+    DrawRectangleRec(layout::canvasRect(), Color{3, 10, 10, 190});
     px::rounded(Rectangle{sheet.x + 6.0f, sheet.y + 14.0f, sheet.width - 12.0f, sheet.height},
                 22.0f, Color{0, 0, 0, 90});
     gradientRounded(sheet, 20.0f, Color{20, 68, 65, 255}, Color{16, 58, 56, 255},
@@ -3004,7 +3035,7 @@ void sheetButton(px::HitMap& hits, const std::string& id, Rectangle b,
 void App::drawLobby() {
     if (mode_ == NetMode::Host) { drawLobbyHost(); return; }
     if (mode_ == NetMode::JoinTcp || mode_ == NetMode::JoinBt) { drawLobbyJoin(); return; }
-    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawSuitGhost("\xe2\x99\xa6", layout::canvasLeft() - 26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
     drawScreenHeader("lobby_title", false, true);
 
     const Color gold = px::gold();
@@ -3126,7 +3157,7 @@ void App::drawLobby() {
 // colours): table size, then one connection card (address, QR, copy, live
 // hosting status), then the seats. Start always works: AI fills open seats.
 void App::drawLobbyHost() {
-    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawSuitGhost("\xe2\x99\xa6", layout::canvasLeft() - 26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
     drawScreenHeader("lobby_title", false, true);
 
     const LobbySnap snap = host_ ? host_->snapshot() : LobbySnap{};
@@ -3320,7 +3351,7 @@ void App::drawLobbyHost() {
 // Joined player's waiting lobby: seats from the host broadcast, no Start —
 // the host begins the match for everyone.
 void App::drawLobbyJoin() {
-    drawSuitGhost("\xe2\x99\xa6", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
+    drawSuitGhost("\xe2\x99\xa6", layout::canvasLeft() - 26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 0.0f);
     drawScreenHeader("lobby_title", false, true);
 
     const Color gold = px::gold();
@@ -3524,7 +3555,7 @@ void App::commitNames() {
 // LAN tables from UDP discovery, Bluetooth paired devices (Android), QR scan.
 // Same chrome as the lobbies: captioned panels, gold primary, ghost secondary.
 void App::drawJoin() {
-    drawSuitGhost("\xe2\x99\xa5", -26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 13.0f);
+    drawSuitGhost("\xe2\x99\xa5", layout::canvasLeft() - 26.0f, 720.0f - 43.0f - 300.0f, 300.0f, 13.0f);
     drawScreenHeader("joinTitle", false, true);
 
     const Color gold = px::gold();
@@ -3820,7 +3851,8 @@ void App::drawGameplay() {
         drawSheet(sheet);
         // A backdrop so focus stays inside the sheet and an outside click
         // closes it.
-        hits_.add("btn-declare-cancel", px::Rect{0, 0, 1280, 720});
+        hits_.add("btn-declare-cancel",
+                  px::Rect{layout::canvasLeft(), 0.0f, layout::canvasRight() - layout::canvasLeft(), 720.0f});
         const float pad = 34.0f;
         drawTrackedLeft(i18n::t("game_declare"), sheet.x + pad, sheet.y + 26.0f, 28, gold, 0.5f);
 
@@ -4020,7 +4052,8 @@ void App::drawGameplay() {
         const float sw = 440.0f, sh = 168.0f;
         const Rectangle sheet{(1280.0f - sw) * 0.5f, (720.0f - sh) * 0.5f, sw, sh};
         drawSheet(sheet);
-        hits_.add("btn-leave-no", px::Rect{0, 0, 1280, 720});
+        hits_.add("btn-leave-no",
+                  px::Rect{layout::canvasLeft(), 0.0f, layout::canvasRight() - layout::canvasLeft(), 720.0f});
         i18n::drawRaw(i18n::t("game_leave_confirm"), sheet.x + 30.0f, sheet.y + 28.0f, 26, gold);
         const float by = sheet.y + sh - 28.0f - 52.0f;
         const float bw = (sw - 60.0f - 12.0f) * 0.5f;
@@ -5089,9 +5122,10 @@ void App::onClick(const std::string& id) {
 // The "Continue previous game / New game" prompt shown when a snapshot was
 // found at startup (10 Mahra #15).
 void App::drawResumeModal() {
-    DrawRectangleRec(Rectangle{0, 0, 1280, 720}, Color{0, 0, 0, 140});
+    const Rectangle canvas = layout::canvasRect();
+    DrawRectangleRec(canvas, Color{0, 0, 0, 140});
     // Clicking outside the sheet dismisses it (the prompt returns on PLAY).
-    hits_.add("resume-backdrop", px::Rect{0, 0, 1280, 720});
+    hits_.add("resume-backdrop", px::Rect{canvas.x, canvas.y, canvas.width, canvas.height});
     px::panel(px::Rect{440, 280, 400, 180}, theme::panel(), theme::gold());
     px::label("resume_title", px::Rect{440, 300, 400, 30}, 24, theme::textMain(),
               px::Align::Center);
