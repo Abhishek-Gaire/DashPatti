@@ -41,6 +41,32 @@ Texture2D backgroundTexture() {
     return g_background;
 }
 
+// DashPatti's own brand icon as the faint table watermark (port of 10Mahra's
+// logo_watermark mechanism, not their artwork). Loaded direct via LoadTexture
+// (no FileExists gate: access() cannot see inside the APK; raylib's fopen()
+// shim can, and the first candidate is the APK assets-root path).
+Texture2D g_logo{};
+bool g_logoTried = false;
+
+Texture2D* logoTexture() {
+    if (!g_logoTried) {
+        g_logoTried = true;
+        const char* candidates[] = {"icons/window_icon_256.png",
+                                    "assets/icons/window_icon_256.png",
+                                    "../assets/icons/window_icon_256.png",
+                                    "client_rl/assets/icons/window_icon_256.png"};
+        for (const char* path : candidates) {
+            g_logo = LoadTexture(path);
+            if (g_logo.id != 0) {
+                GenTextureMipmaps(&g_logo);
+                SetTextureFilter(g_logo, TEXTURE_FILTER_TRILINEAR);
+                break;
+            }
+        }
+    }
+    return g_logo.id != 0 ? &g_logo : nullptr;
+}
+
 struct ThemeColors {
     Color feltDeep, felt, feltLight, wood, gold, goldHi, goldDark, cream, wine, ink, ok;
 };
@@ -119,7 +145,7 @@ void glow(Rectangle r, float radiusPx) {
     roundedOutline(r, radiusPx, 2.0f, goldHi());
 }
 
-void drawTableBackground() {
+void drawTableBackground(float logoAlpha) {
     // Stretch the baked felt gradient over the full (possibly widened)
     // canvas, and move the wood/gold frame inset to the canvas edges.
     const Rectangle canvas = layout::canvasRect();
@@ -127,6 +153,19 @@ void drawTableBackground() {
     DrawTexturePro(tex, Rectangle{0, 0, static_cast<float>(tex.width),
                                   static_cast<float>(tex.height)},
                    canvas, Vector2{0, 0}, 0.0f, WHITE);
+    // Faint centred game-logo watermark on the felt, under everything else
+    // (10Mahra: 0.66 * canvas height, cream tint). Canvas centre in design
+    // coords is always (640, 360), so this stays centred on wide screens.
+    if (Texture2D* wm = logoTexture()) {
+        const float d = canvas.height * 0.66f;
+        const float cx = canvas.x + canvas.width * 0.5f;
+        const float cy = canvas.y + canvas.height * 0.5f;
+        Color tint = cream();
+        tint.a = static_cast<unsigned char>(std::lround(logoAlpha * 255.0f));
+        DrawTexturePro(*wm, Rectangle{0, 0, static_cast<float>(wm->width),
+                                      static_cast<float>(wm->height)},
+                       Rectangle{cx - d / 2, cy - d / 2, d, d}, Vector2{0, 0}, 0.0f, tint);
+    }
     const float x0 = canvas.x, x1 = canvas.x + canvas.width;
     // box-shadow: inset 0 0 0 10px wood, inset 0 0 0 12px gold2
     DrawRectangleRec(Rectangle{x0, 0, canvas.width, 10}, wood());
@@ -142,6 +181,9 @@ void drawTableBackground() {
 void styleShutdown() {
     if (g_background.id != 0) UnloadTexture(g_background);
     g_background = Texture2D{};
+    if (g_logo.id != 0) UnloadTexture(g_logo);
+    g_logo = Texture2D{};
+    g_logoTried = false;
 }
 
 void chip(float x, float y, float w, const std::string& labelKey, const std::string& value) {

@@ -45,8 +45,10 @@ void rounded(Rectangle r, float radiusPx, Color fill);
 void roundedOutline(Rectangle r, float radiusPx, float thick, Color edge);
 void glow(Rectangle r, float radiusPx);
 
-// The felt tabletop and wood/gold inset frame, shared by all scenes.
-void drawTableBackground();
+// The felt tabletop, faint centred game-logo watermark and wood/gold inset
+// frame, shared by all scenes. logoAlpha: menu screens ~0.10, gameplay ~0.16
+// (10Mahra port).
+void drawTableBackground(float logoAlpha = 0.10f);
 void styleShutdown();
 
 // A labelled pill as used on the gameplay top bar.
