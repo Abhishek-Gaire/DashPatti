@@ -19,7 +19,7 @@ namespace {
 // ------------------------------------------------------------ metrics --
 constexpr float kCardW = 100.0f;
 constexpr float kCardH = 142.0f;
-constexpr float kHandY = 630.0f;     // top of an unselected hand card
+constexpr float kHandY = 630.0f;     // nominal top of an unselected hand card (lifted in handSlots)
 constexpr float kHandStep = 66.0f;   // horizontal distance between cards
 constexpr float kHandTilt = 3.2f;    // degrees per step
 constexpr float kOriginY = 2.4f * kCardH;  // transform-origin: 50% 240%
@@ -113,6 +113,27 @@ void opponentFan(Vector2 center, int count, int mode) {
     // mode: 0 = north (horizontal), 1 = west, 2 = east
     const float w = 62.0f, h = 88.0f;
     int n = std::min(count, 10);
+    if (mode != 0 && n > 0) {
+        // West/East cards rotate ~90deg, so their bounding box reaches
+        // ~44-51px past the fan centre horizontally. Clamping only the
+        // centre (callers use a 30px margin) let the outer card bleed off
+        // the canvas edge when the safe inset on that side is ~0 (east on
+        // phones without a right cutout). Clamp by the true extents.
+        float needL = 0.0f, needR = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float t = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
+            const float rot = (mode == 1 ? 90.0f : -90.0f) + t * 4.0f;
+            const float cxOff = (mode == 1 ? 1.0f : -1.0f) * std::fabs(t) * 2.0f;
+            const float hw = std::fabs(std::cos(rot * DEG2RAD)) * w * 0.5f +
+                             std::fabs(std::sin(rot * DEG2RAD)) * h * 0.5f;
+            needL = std::max(needL, -(cxOff - hw));
+            needR = std::max(needR, cxOff + hw);
+        }
+        const Rectangle canvas = layout::canvasRect();
+        const float lo = canvas.x + layout::safeInsets().left + needL + 12.0f;
+        const float hi = canvas.x + canvas.width - layout::safeInsets().right - needR - 12.0f;
+        center.x = (lo <= hi) ? std::clamp(center.x, lo, hi) : (lo + hi) * 0.5f;
+    }
     for (int i = 0; i < n; ++i) {
         float t = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
         float x = center.x - w * 0.5f;
@@ -148,6 +169,8 @@ float hash01(int i, int salt) {
 }
 
 void stockPile(const GameplayView& v, HitMap& hits) {
+    // Original row, aligned with the discard pile (y0=300). The hand is
+    // constrained to stay below this pile instead (see handSlots).
     const float x0 = 290.0f, y0 = 300.0f;
     Rectangle pile{x0, y0, 104.0f, 148.0f};
 
@@ -164,10 +187,7 @@ void stockPile(const GameplayView& v, HitMap& hits) {
     if (v.canDraw) glow(pile, 6.0f);
     cardBack(pile);
     if (v.canDraw) hits.add("btn-draw", Rect{x0, y0, 104.0f, 148.0f});
-
-    keyCenter("game_stock", x0 + 52.0f, 514.0f, 14, gold());
-    textCenter(std::to_string(v.stockCount) + " cards", x0 + 52.0f, 532.0f, 14,
-               Color{cream().r, cream().g, cream().b, 210});
+    // No caption/count under the pile (removed): face-up peek card only.
 }
 
 void discardPile(const GameplayView& v, HitMap& hits) {
@@ -488,11 +508,33 @@ std::vector<HandSlot> handSlots(size_t count, int selected) {
     std::vector<HandSlot> slots;
     int n = static_cast<int>(count);
     slots.reserve(count);
+    // The unrotated card bottom (kHandY + kCardH = 772) already hangs 52px
+    // past the 720 canvas, and the outer cards' rotated bottom corners
+    // reach ~19px lower still. Lift the whole hand so every rotated bottom
+    // corner ends at 716: inside the canvas (4px above the screen edge;
+    // bottom indices end ~708, above the gesture pill top ~710). The full
+    // gesture-bar safe inset is deliberately NOT honoured here: on
+    // gesture-nav phones it is ~59 design px (touch exclusion zone, not
+    // the thin visible pill), and honouring it lifted the hand into the
+    // stock pile (face-up card bottom at 500 at the original y0=300).
+    // Bottom at 716 keeps the 10-card hand top at ~555, clear of it.
+    // Draw, hit-test and drop indexing all go
+    // through here, so they move together.
+    float worstExtent = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float t = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
+        const float a = std::fabs(t * kHandTilt * DEG2RAD);
+        const float extent = kOriginY - (kOriginY - kCardH) * std::cos(a) +
+                             kCardW * 0.5f * std::sin(a);
+        worstExtent = std::max(worstExtent, extent);
+    }
+    const float targetBottom = 716.0f;
+    const float lift = std::max(0.0f, kHandY + worstExtent - targetBottom);
     for (int i = 0; i < n; ++i) {
         float t = static_cast<float>(i) - static_cast<float>(n - 1) * 0.5f;
         HandSlot s;
         s.topLeft.x = 640.0f - kCardW * 0.5f + t * kHandStep;
-        s.topLeft.y = kHandY - (i == selected ? 34.0f : 0.0f);
+        s.topLeft.y = kHandY - lift - (i == selected ? 34.0f : 0.0f);
         s.pivot = Vector2{s.topLeft.x + kCardW * 0.5f, s.topLeft.y + kOriginY};
         s.angleDeg = t * kHandTilt;
         slots.push_back(s);
@@ -535,7 +577,7 @@ int handDropIndex(size_t count, float x) {
 }
 
 void gameplay(const GameplayView& view, HitMap& hits) {
-    drawTableBackground();
+    drawTableBackground(0.16f);  // table watermark slightly stronger than menus
 
     // ---- top bar -------------------------------------------------------
     // Aspect-aware canvas (layout.hpp): side seats ride the extra width,
@@ -543,7 +585,7 @@ void gameplay(const GameplayView& view, HitMap& hits) {
     const float shift = layout::tableSideShift();
     const Rectangle canvas = layout::canvasRect();
     const layout::SafeInsets insets = layout::safeInsets();
-    const float chipX = 36.0f + insets.left;
+    const float chipX = canvas.x + 36.0f + insets.left;
     chip(chipX, 26.0f, 150.0f, "game_round",
          std::to_string(view.roundNo) + " / " + std::to_string(view.roundsTotal));
     chip(chipX + 158.0f, 26.0f, 150.0f, "stats_wins", std::to_string(view.wins));
@@ -574,7 +616,7 @@ void gameplay(const GameplayView& view, HitMap& hits) {
         opponentFan(Vector2{fanX, 412.0f}, view.seats[3].cards, 2);
     }
     // you
-    plate(view.seats[0], 36.0f + insets.left, 720.0f - 30.0f - 46.0f);
+    plate(view.seats[0], canvas.x + 36.0f + insets.left, 720.0f - 30.0f - 46.0f);
 
     // ---- prompt --------------------------------------------------------
     prompt(view);
