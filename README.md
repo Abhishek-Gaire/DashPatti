@@ -42,3 +42,7 @@ cmake --build build-rl -j"$(nproc)"       # native client
 ```
 
 See `DashPatti/README.md` for the full build/run layout.
+
+## License
+
+GPL-3.0, see [`LICENSE`](LICENSE) (same license as 10Mahra).
