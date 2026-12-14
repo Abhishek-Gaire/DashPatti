@@ -282,3 +282,8 @@ determinism.
   points are never read — every round is played identically given the
   same hand, maal rank and pile state. There is no endgame or
   score-aware risk adjustment.
+
+## License
+
+GPL-3.0, see the repository root [`LICENSE`](../../../LICENSE) (same
+license as 10Mahra).
