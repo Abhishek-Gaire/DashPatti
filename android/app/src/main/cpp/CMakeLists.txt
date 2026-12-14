@@ -42,6 +42,7 @@ add_library(dashpatti_game SHARED
     "${DASHPATTI_SRC}/client_rl/app.cpp"
     "${DASHPATTI_SRC}/client_rl/android_bluetooth.cpp"  # JNI callbacks (BT + IME)
     "${DASHPATTI_SRC}/client_rl/client_state.cpp"
+    "${DASHPATTI_SRC}/client_rl/coach.cpp"
     "${DASHPATTI_SRC}/client_rl/card_view.cpp"
     "${DASHPATTI_SRC}/client_rl/card_art.cpp"
     "${DASHPATTI_SRC}/client_rl/i18n.cpp"
