@@ -12,14 +12,45 @@ i18n, settings/stats persistence, simulator + tests — plus everything in
 "Done" below. Upstream references are to the 10 Mahra tree in
 `../NepaliCardGame/10Mahra/` (citations as `file:line` from exploration).
 
-Upstream HEAD when last checked (2026-12-11): `52c054c`
-(`52c054c8b057ffacee11b78012c8ed617b232da8`, 2026-12-08,
-"chore(release): 1.0.2", branch `main`). Check for newer upstream work with
-`git -C ../NepaliCardGame/10Mahra log 52c054c..HEAD` (or
+Upstream HEAD when last checked (2026-12-23): `0882faa`
+(`0882faae86f540f60890d11ad27f793936471376`, 2026-12-23,
+"feat(instant): add the wasm Instant Games build and port native UI
+features", branch `main`). Check for newer upstream work with
+`git -C ../NepaliCardGame/10Mahra log 0882faa..HEAD` (or
 `git -C ../NepaliCardGame/10Mahra log -1` to rebase this note).
 
 Suggested order: both remaining items are small and independent — fades
-(#7) and the hotspot panel (#9) can land in either order.
+(#7) and the hotspot panel (#9) can land in either order. New upstream
+work since 2026-12-11 is summarised in "Upstream delta since
+2026-12-11"; candidate ports observed there are listed in "Candidate
+items observed in upstream".
+
+---
+
+## Upstream delta since 2026-12-11
+
+New upstream work (2026-12-08 .. 2026-12-23), all still to be reflected
+below:
+
+- **Desktop packaging** — `fe75d75` "packaging: ship a real macOS .app,
+  Windows GUI exe and Linux cache scripts": `cmake/Info.plist.in`
+  (macOS bundle), `tools/make_appimage.sh` (Linux AppImage),
+  packaging jobs in `.github/workflows/ci.yml` (macOS `.app`/`.dmg`,
+  Windows exe, AppImage); plan `docs/DESKTOP_PACKAGING_PLAN.md`;
+  `SIGNING.md`; markdown docs moved into `docs/` (`16b34dc`).
+- **Web/Instant Games build** — `0882faa`: `web/build_wasm.sh` (em++
+  build to `dist/instant`), `web/wasm_host.cpp` (in-browser host over
+  LoopbackTransport), `web/local_socket.js` (WebSocket-shaped shim),
+  `web/fb.js` (FBInstant glue + persistence for settings/snapshot/stats),
+  `web/make_index.py` (index generator); `ui/game.html` ports the theme
+  palettes (#5), the bilingual how-to-play scene, the game log modal
+  (#19) and the first-game coach.
+- **Client UI fixes** — `df10251` (music/SFX slider drag fix; no
+  counterpart here), `d6e662f` (guided tutorial slideshow, 7
+  illustrated pages, EN/NE; Escape no longer exits the window),
+  `caf1d39` (in-game coach panel replaces the slideshow),
+  `89cd458`/`2e8fdae` (coach panel layout fixes),
+  `99bbd76` (link coach.cpp into the Android library).
 
 ---
 
@@ -76,16 +107,29 @@ All landed 2026-12-11:
   `GameSession`; the Monte-Carlo policy reaches the full session only
   through the view's non-owning `session` pointer to clone sessions for
   playouts. No behavior change (all existing AI tests pass).
+- **#19 Game log modal** — upstream `client_rl/px/px_ui.cpp:2494`
+  ("// #19: scrollable in-game log, built from public host events
+  only") and `ui/game.html:1047`; ported to DashPatti as a "Log"
+  button on Home (id `btn-log`) opening a modal (close button
+  `btn-log-close`, backdrop `log-backdrop`) that lists the collected
+  public event lines (deal, card discard, declare, round over,
+  match over), newest first, capped at 5 rows; lines are recorded
+  from the room events in `App::onRoomEvent` via
+  `App::pushGameLog` (bounded at 200). Private card draws are not
+  logged, matching "public host events only". The UI strings were
+  added to `tools/strings.json` (en/ne) and the text atlas
+  regenerated with `tools/gen_text_atlas.py` (FreeSans.otf).
 - **First-game coach (upstream 1.1.x)** — `client_rl/coach.{hpp,cpp}`:
   situation-aware DO / DON'T advice in a non-blocking panel during a new
   player's first game (draw, discard, declare, watch turns), with the
   host's suggested card auto-requested once per discard turn. Turns on
   for a brand-new player (no finished rounds) and replays from How To
   Play; the seen flag is the local `tutorial_seen` file, not a host
-  setting. Adapted from upstream `caf1d39`/`89cd458`/`2e8fdae` to
-  DashPatti's rummy rules and HitMap UI. The upstream music/SFX slider
-  drag fix (`df10251`) has no counterpart here: those settings are
-  toggles and the stake slider already captures its drag.
+  setting. Adapted from upstream `d6e662f`/`caf1d39`/`89cd458`/`2e8fdae`
+  to DashPatti's rummy rules and HitMap UI (the guided tutorial
+  slideshow was replaced by the in-game coach). The upstream music/SFX
+  slider drag fix (`df10251`) has no counterpart here: those settings
+  are toggles and the stake slider already captures its drag.
   `SetExitKey(KEY_NULL)` keeps Escape for the UI instead of quitting.
 
 ---
@@ -95,7 +139,13 @@ All landed 2026-12-11:
 ### 7. Scene fade transitions
 
 **10 Mahra:** short local fade-through-black when moving between
-Home/Host/Lobby/Join (Phase 8, `fadeTarget_` in `client_rl/app.cpp`).
+Home/Host/Lobby/Join (Phase 8). Implementation: the "Scene-change veil"
+block in `client_rl/app.cpp:911-951` raises a black cover over the old
+scene (linear `kCoverSeconds = 0.16` / `kRevealSeconds = 0.30`,
+`client_rl/app.cpp:947-948`) while the cold scene's first draw is
+rasterised, then swaps and reveals; the `fade_`/`fadeTarget_`/
+`coverActive_` members are at `client_rl/app.hpp:117-118,130`.
+Gameplay never gets the veil (the deal animation covers that beat).
 
 **DashPatti today:** instant cuts everywhere except the startup splash.
 
@@ -111,9 +161,10 @@ Home/Host/Lobby/Join (Phase 8, `fadeTarget_` in `client_rl/app.cpp`).
 
 ### 9. Hotspot hosting UI
 
-**10 Mahra:** the Host screen has a hotspot block, but it is a placeholder
-("HOTSPOT · COMING SOON" + warning text, `px/px_ui.cpp:1240-1241,1346-1356`);
-`hotspotActive()` detection exists in `net/host_address.*`.
+**10 Mahra:** the Host screen has a hotspot block, but it is a
+placeholder ("HOTSPOT · COMING SOON" + warning text,
+`client_rl/px/px_ui.cpp:1245-1248`); `hotspotActive()` detection
+exists in `net/host_address.cpp:117`.
 
 **DashPatti today:** `hotspotActive()` is ported but unused; the Host lobby
 shows the Wi-Fi IP/QR regardless of hotspot state (which works — clients
@@ -131,12 +182,33 @@ the host user to turn the hotspot on).
 
 ---
 
+## Candidate items observed in upstream (not yet in DashPatti)
+
+- **Web/Instant Games bundle** — `web/build_wasm.sh`,
+  `web/wasm_host.cpp`, `web/local_socket.js`, `web/fb.js`,
+  `web/make_index.py`, `ui/game.html` (new port target: the em++
+  wasm host plus the web shell; the web shell re-ports the theme
+  palettes (#5), the bilingual how-to-play scene and the first-game
+  coach).
+- **Desktop packaging** — `tools/make_appimage.sh`,
+  `cmake/Info.plist.in`, `.github/workflows/ci.yml` (macOS .app/.dmg,
+  Windows exe, Linux AppImage).
+
+---
+
 ## Explicitly not planned
 
 - **Browser/WS join, online play, accounts, tournaments, Wi-Fi Direct**
-  (upstream phases G/#44/#45/#49/#50): roadmap-only upstream, nothing to
-  port yet. Revisit if 10 Mahra implements them.
-- **Emscripten/iOS builds:** dropped upstream.
+  (upstream phases G/#44/#45/#49/#50): partially superseded by the
+  upstream Web/Instant Games build (see "Upstream delta since
+  2026-12-11"): the wasm host runs single-player over a loopback
+  transport and the web shim is WebSocket-shaped only for that local
+  path. Browser/WS join beyond the local shim, online play (multiplayer
+  beyond the local host), accounts, tournaments and Wi-Fi Direct
+  remain not planned. Revisit if 10 Mahra implements them.
+- **Emscripten/iOS builds:** Emscripten is no longer dropped upstream —
+  the Web/Instant Games build uses `em++` (`web/build_wasm.sh`). iOS
+  builds remain not planned.
 - **Expert AI (#46):** determinization/rollout research project; revisit
-  once it can be measured with paired simulator matches (the runner exists
-  upstream).
+  once it can be measured with paired simulator matches (the runner
+  exists upstream).

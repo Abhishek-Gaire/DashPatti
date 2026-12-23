@@ -33,6 +33,14 @@ namespace {
 
 const char* kSeatKeys[4] = {"seat_south", "seat_west", "seat_north", "seat_east"};
 
+// Format a game-log line template ("Deal, round %d", "Seat %d discarded %s",
+// "Seat %d declared", "Round %d over").
+std::string logLineFmt(const char* tpl, int a, const std::string& b = std::string()) {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), tpl, a, b.c_str());
+    return std::string(buf);
+}
+
 // The UI is authored in a fixed 1280x720 design space.  When the window is
 // resized or maximised the space is scaled uniformly and letterboxed inside
 // the window (the same canvas trick the 10 Mahra client uses).
@@ -1425,6 +1433,15 @@ void App::drawHome() {
         hits_.add("btn-profile", px::Rect{pc.x, pc.y, pc.width, pc.height});
     }
 
+    // ---- game log toggle (10 Mahra #19) -------------------------------
+    // A small "Log" button under the coin chip opens the collected public
+    // match events (deal, discard, declare, round_over, match_over).
+    if (!gameLogOpen_) {
+        px::button(hits_, "btn-log",
+                   px::Rect{layout::canvasRight() - 24.0f - 110.0f, 70.0f, 110.0f, 34.0f},
+                   i18n::t("log"), true, 20);
+    }
+
     // ---- Continue strip animation -------------------------------------------
     // With a save present the hero glides up to open a lane for the strip
     // between the fan's pure-run underline and PLAY; without one the layout
@@ -1913,6 +1930,8 @@ void App::drawHome() {
 
     // ---- the resume prompt (10 Mahra #15) -------------------------------
     if (resumeOpen_) drawResumeModal();
+    // ---- the game log modal (10 Mahra #19) -----------------------------
+    if (gameLogOpen_) drawGameLogModal();
 }
 
 // ------------------------------------------------------- shared chrome --
@@ -4148,6 +4167,24 @@ void App::onRoomEvent(const Event& ev) {
     const int me = state_.localSeat;
     const bool wasMyTurn = state_.ourTurn();
     state_.apply(ev);
+    // #19: game log — record the public match events (deal, discard,
+    // declare, round_over, match_over). Private card draws are not
+    // logged, matching "public host events only".
+    if (ev.type == "deal") {
+        gameLogRound_ = ev.number;
+        pushGameLog(logLineFmt("log_deal", ev.number));
+    } else if (ev.type == "card_discarded") {
+        std::string cardText;
+        if (!ev.cards.empty())
+            cardText = cardName(Card{ev.cards.front().rank, ev.cards.front().suit});
+        pushGameLog(logLineFmt("log_discard", ev.seat, cardText));
+    } else if (ev.type == "declared") {
+        pushGameLog(logLineFmt("log_declare", ev.seat));
+    } else if (ev.type == "round_over") {
+        pushGameLog(logLineFmt("log_round", gameLogRound_));
+    } else if (ev.type == "match_over") {
+        pushGameLog(i18n::t("log_match"));
+    }
     if (ev.type == "deal") sound::playVariation("card_deal", 3);
     else if (ev.type == "maal_set") sound::play("trump_picked");
     else if (ev.type == "turn_start") {
@@ -4802,6 +4839,9 @@ void App::onClick(const std::string& id) {
     }
     if (id == "btn-mp-back") { mpOpen_ = false; return; }
     if (id == "resume-backdrop") { resumeOpen_ = false; return; }
+    if (id == "btn-log") { gameLogOpen_ = true; return; }
+    if (id == "btn-log-close") { gameLogOpen_ = false; return; }
+    if (id == "log-backdrop") { gameLogOpen_ = false; return; }
     if (id == "btn-resume-continue") { resumeGame(); return; }
     if (id == "btn-resume-home") {
         refreshResume();  // the save may have changed since Home was drawn
@@ -5135,6 +5175,42 @@ void App::drawResumeModal() {
                "resume_continue", true, 20);
     px::button(hits_, "btn-resume-new", px::Rect{660, 360, 150, 50},
                "resume_new", true, 20);
+}
+
+// Game log (#19): record one public event line (bounded at 200) and draw
+// the "Game Log" modal (list is newest first, capped at 5 rows).
+void App::pushGameLog(const std::string& line) {
+    gameLogLines_.push_back(line);
+    if (gameLogLines_.size() > 200) gameLogLines_.erase(gameLogLines_.begin());
+}
+
+void App::drawGameLogModal() {
+    const Rectangle canvas = layout::canvasRect();
+    DrawRectangleRec(canvas, Color{0, 0, 0, 140});
+    // Clicking outside the sheet dismisses it.
+    hits_.add("log-backdrop", px::Rect{canvas.x, canvas.y, canvas.width, canvas.height});
+    const float pw = 560.0f, ph = 210.0f;
+    const float mx = (1280.0f - pw) * 0.5f;
+    px::panel(px::Rect{mx, 260.0f, pw, ph}, theme::panel(), theme::gold());
+    px::label("game_log", px::Rect{mx, 280.0f, pw, 30}, 24, theme::textMain(),
+              px::Align::Center);
+    if (gameLogLines_.empty()) {
+        px::label("log_empty", px::Rect{mx + 30.0f, 330.0f, pw - 60.0f, 24}, 16,
+                  theme::textDim(), px::Align::Center);
+    } else {
+        // newest first; cap the rows shown in the fixed-height panel
+        const int maxRows = 5;
+        float y = 330.0f;
+        for (int i = 0; i < maxRows && i < static_cast<int>(gameLogLines_.size()); ++i) {
+            const std::string& line = gameLogLines_[gameLogLines_.size() - 1 - i];
+            px::rawLabel(line, px::Rect{mx + 30.0f, y, pw - 60.0f, 22}, 16,
+                          theme::textDim(), px::Align::Left);
+            y += 24.0f;
+        }
+    }
+    px::button(hits_, "btn-log-close", px::Rect{mx + pw * 0.25f, 260.0f + ph - 54.0f,
+                                                  pw * 0.5f, 50},
+               "log_close", true, 20);
 }
 
 // Re-reads the snapshot file. Called at startup and each time Home becomes

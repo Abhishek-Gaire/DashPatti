@@ -76,6 +76,9 @@ private:
     // snapshot was found at startup.
     void resumeGame();
     void drawResumeModal();
+    // Game log (#19): record a public event line and draw the modal.
+    void pushGameLog(const std::string& line);
+    void drawGameLogModal();
     // Re-reads the snapshot file and updates resumePending_ / resumeInfo_.
     // Called at startup and whenever Home becomes visible again, so the
     // Continue strip reflects a match that was just left, or just finished.
@@ -134,6 +137,11 @@ private:
     // Snapshot resume (10 Mahra #15).
     bool resumePending_ = false;   // a snapshot.json exists
     bool resumeOpen_ = false;     // the "Continue / New game" modal is up
+    // Game log (#19): public match events, oldest first (the modal shows
+    // the newest first).
+    std::vector<std::string> gameLogLines_;
+    bool gameLogOpen_ = false;    // the "Game Log" modal is up
+    int gameLogRound_ = 0;       // current round number (from "deal" events)
     json::Value resumeSnapshot_;  // the loaded room snapshot
     struct ResumeInfo {           // what Home's Continue strip shows
         int round = 1;            // round number (1-based, as in the game header)

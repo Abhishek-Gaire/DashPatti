@@ -259,7 +259,16 @@
     "tip_6": "Aces work at both ends of a run (A-2-3 or Q-K-A), but runs never wrap around.",
     "tip_7": "Your 4-card group must be a same-suit run or four of a kind.",
     "tip_8": "All 4 rounds are always played, even after someone reaches 2 wins.",
-    "tip_9": "In a 4-player match, 1-1-1-1 round wins means no winner and no coins change hands."
+    "tip_9": "In a 4-player match, 1-1-1-1 round wins means no winner and no coins change hands.",
+    "log": "Log",
+    "game_log": "Game Log",
+    "log_empty": "No events yet.",
+    "log_deal": "Deal, round %d",
+    "log_discard": "Seat %d discarded %s",
+    "log_declare": "Seat %d declared",
+    "log_round": "Round %d over",
+    "log_match": "Match over",
+    "log_close": "Close"
   },
   "ne": {
     "app_title": "दस पत्ती - DashPatti",
@@ -521,6 +530,15 @@
     "tip_6": "रनको दुवै छेउमा एक्का चल्छ (A-2-3 वा Q-K-A), तर रन कहिल्यै घुमेर जोडिँदैन।",
     "tip_7": "४ कार्डको समूह एउटै सूटको रन वा चार एउटै नम्बरको हुनुपर्छ।",
     "tip_8": "कसैले २ जित पुगे पनि सबै ४ राउन्ड सधैं खेलिन्छन्।",
-    "tip_9": "४ खेलाडीको म्याचमा १-१-१-१ जित भयो भने कुनै विजेता हुँदैन र कुनै सिक्का सर्दैन।"
+    "tip_9": "४ खेलाडीको म्याचमा १-१-१-१ जित भयो भने कुनै विजेता हुँदैन र कुनै सिक्का सर्दैन।",
+    "log": "विवरण",
+    "game_log": "खेल विवरण",
+    "log_empty": "अहिलेसम्म केही खेलिएको छैन",
+    "log_deal": "डेल, राउन्ड %d",
+    "log_discard": "खेलाडी %dले %s फाल्यो",
+    "log_declare": "खेलाडी %dले घोषणा गर्यो",
+    "log_round": "राउन्ड %d अन्त्य",
+    "log_match": "म्याच अन्त्य",
+    "log_close": "बन्द"
   }
 }
