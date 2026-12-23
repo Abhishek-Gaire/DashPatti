@@ -154,9 +154,12 @@ bool parseCommandMessage(const std::string& payload, Command& out) {
     out.fromDiscard = root.get("fromDiscard").asBool(false);
     out.cardIndex = root.get("cardIndex").asInt(-1);
     out.number = root.get("number").asInt(0);
-    MeldPlan parsed;
-    if (!planFromJson(root.get("plan"), parsed)) return false;
-    out.plan = parsed;
+    // Only declare carries a plan; draw / discard / hint omit it.
+    if (root.has("plan")) {
+        MeldPlan parsed;
+        if (!planFromJson(root.get("plan"), parsed)) return false;
+        out.plan = parsed;
+    }
     return true;
 }
 

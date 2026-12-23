@@ -301,6 +301,16 @@ TEST_CASE("wire: events and commands round-trip through JSON frames") {
     CHECK(roundTrip.plan.four.cards == std::vector<int>({0, 1, 2, 3}));
     CHECK(roundTrip.plan.threeB.cards == std::vector<int>({7, 8, 9}));
     CHECK(roundTrip.plan.faltu == 10);
+
+    // draw / discard carry no plan: the parser must accept them (the web
+    // client sends hand-built JSON, not commandMessage).
+    Command draw;
+    REQUIRE(parseCommandMessage(R"({"type":"cmd","cmd":"draw","seat":0,"fromDiscard":true})",
+                                draw));
+    CHECK(draw.type == "draw");
+    CHECK(draw.seat == 0);
+    CHECK(draw.fromDiscard);
+    CHECK(draw.plan.four.cards.empty());
 }
 
 TEST_CASE("room: remote human seats are dealt their own cards and not AI-driven") {

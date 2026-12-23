@@ -22,8 +22,7 @@ features", branch `main`). Check for newer upstream work with
 Suggested order: both remaining items are small and independent — fades
 (#7) and the hotspot panel (#9) can land in either order. New upstream
 work since 2026-12-11 is summarised in "Upstream delta since
-2026-12-11"; candidate ports observed there are listed in "Candidate
-items observed in upstream".
+2026-12-11".
 
 ---
 
@@ -129,6 +128,20 @@ All landed 2026-12-11:
   cache refreshes and the CPack generators (TGZ/DEB/RPM, plus
   NSIS/WiX on Windows). `App::useInstalledAssetsDir()` chdirs into the
   installed layout so the relative asset lookups keep working.
+- **Web/Instant Games bundle** — upstream `0882faa`, ported under
+  `web/`: `wasm_host.cpp` runs `GameRoom` plus a `ClientState` mirror
+  inside the page (`host_start` / `host_new_match` / `host_next_round` /
+  `host_send` / `host_pump` / `host_next` / `host_state` / `host_plan` /
+  `host_stop`), `build_wasm.sh` builds it with `em++` into
+  `dist/instant`, `local_socket.js` is the WebSocket-shaped shim,
+  `fb.js` the FBInstant lifecycle + settings/snapshot/stats persistence,
+  `make_index.py` generates the shell from `web/game.html`, and
+  `fbapp-config.json` declares the Instant Games platform. The web
+  client re-ports the three themes (#5), EN/NE from `tools/strings.json`,
+  the how-to-play sheet, the game log (#19) and the round/match sheets.
+  Also fixed `parseCommandMessage` (`net/wire.cpp`) to accept commands
+  without a `plan` (draw / discard), which the web client sends as
+  hand-built JSON; regression test in `tests/test_room.cpp`.
 - **First-game coach (upstream 1.1.x)** — `client_rl/coach.{hpp,cpp}`:
   situation-aware DO / DON'T advice in a non-blocking panel during a new
   player's first game (draw, discard, declare, watch turns), with the
@@ -189,17 +202,6 @@ the host user to turn the hotspot on).
   SSID via `WifiManager` JNI so the panel can name the network to join.
 
 **Effort:** small (v1), medium (SSID). **Risk:** low.
-
----
-
-## Candidate items observed in upstream (not yet in DashPatti)
-
-- **Web/Instant Games bundle** — `web/build_wasm.sh`,
-  `web/wasm_host.cpp`, `web/local_socket.js`, `web/fb.js`,
-  `web/make_index.py`, `ui/game.html` (new port target: the em++
-  wasm host plus the web shell; the web shell re-ports the theme
-  palettes (#5), the bilingual how-to-play scene and the first-game
-  coach).
 
 ---
 
