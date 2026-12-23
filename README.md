@@ -11,6 +11,8 @@ Play solo against AI seats on this device, or host a table for friends
 nearby over Wi-Fi (QR code) or Bluetooth (Android). English and नेपाली
 UIs are both shipped.
 
+![Gameplay: the table, the hand fan, the stock with the face-up maal card and the discard pile](DashPatti/docs/screenshots/06-gameplay.png)
+
 ## Docs
 
 - [`DashPatti_10Patti_Cpp_Tutorial.md`](DashPatti_10Patti_Cpp_Tutorial.md) —
