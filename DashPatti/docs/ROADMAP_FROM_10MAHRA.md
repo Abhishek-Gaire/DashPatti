@@ -119,6 +119,16 @@ All landed 2026-12-11:
   logged, matching "public host events only". The UI strings were
   added to `tools/strings.json` (en/ne) and the text atlas
   regenerated with `tools/gen_text_atlas.py` (FreeSans.otf).
+- **Desktop packaging** — upstream `fe75d75`: the CI workflow, AppImage
+  script and AppStream metadata were already ported (`d6a4e45`); this
+  adds the remaining pieces: `cmake/Info.plist.in` + `MACOSX_BUNDLE`
+  target properties and install rules (macOS `.app` with the icon and
+  assets under `Contents/Resources`), install rules for the Linux
+  client (`bin/` + `share/dashpatti/client_rl/assets`), AppStream
+  install to `share/metainfo`, `packaging/debian/{postinst,postrm}`
+  cache refreshes and the CPack generators (TGZ/DEB/RPM, plus
+  NSIS/WiX on Windows). `App::useInstalledAssetsDir()` chdirs into the
+  installed layout so the relative asset lookups keep working.
 - **First-game coach (upstream 1.1.x)** — `client_rl/coach.{hpp,cpp}`:
   situation-aware DO / DON'T advice in a non-blocking panel during a new
   player's first game (draw, discard, declare, watch turns), with the
@@ -190,9 +200,6 @@ the host user to turn the hotspot on).
   wasm host plus the web shell; the web shell re-ports the theme
   palettes (#5), the bilingual how-to-play scene and the first-game
   coach).
-- **Desktop packaging** — `tools/make_appimage.sh`,
-  `cmake/Info.plist.in`, `.github/workflows/ci.yml` (macOS .app/.dmg,
-  Windows exe, Linux AppImage).
 
 ---
 

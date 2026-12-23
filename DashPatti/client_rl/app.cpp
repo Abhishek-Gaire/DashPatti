@@ -8,6 +8,13 @@
 #include <filesystem>
 #include <fstream>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
 #include "client_rl/card_art.hpp"
 #include "client_rl/i18n.hpp"
 #include "client_rl/layout.hpp"
@@ -28,8 +35,50 @@
 #include "client_rl/android_jni.hpp"
 #endif
 
+#ifdef _WIN32
+// windows.h (via raylib) defines LoadImage as a macro; we want raylib's.
+#undef LoadImage
+#endif
+
 namespace dash {
 namespace {
+
+// Packaged builds keep client_rl/assets next to the executable (or in
+// Contents/Resources for a macOS .app, or share/dashpatti for a Linux
+// install). Running from the source tree has no such folder, so dev builds
+// keep their working directory untouched.
+std::filesystem::path executableDir() {
+#if defined(_WIN32)
+    char buf[MAX_PATH] = {};
+    const DWORD n = ::GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    return n ? std::filesystem::path(std::string(buf, n)).parent_path()
+             : std::filesystem::path();
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buf(size, '\0');
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) return {};
+    return std::filesystem::path(buf.c_str()).parent_path();
+#else
+    std::error_code ec;
+    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+    return ec ? std::filesystem::path() : exe.parent_path();
+#endif
+}
+
+void useInstalledAssetsDir() {
+    const auto dir = executableDir();
+    if (dir.empty()) return;
+    std::error_code ec;
+    for (const auto& candidate : {dir / "client_rl" / "assets",
+                                  dir / ".." / "Resources" / "client_rl" / "assets",
+                                  dir / ".." / "share" / "dashpatti" / "client_rl" / "assets"}) {
+        if (std::filesystem::exists(candidate, ec)) {
+            std::filesystem::current_path(candidate.parent_path().parent_path(), ec);
+            return;
+        }
+    }
+}
 
 const char* kSeatKeys[4] = {"seat_south", "seat_west", "seat_north", "seat_east"};
 
@@ -783,6 +832,11 @@ bool App::init(int argc, char** argv) {
         if (GetMonitorHeight(mon) > 0) minH = std::min(minH, GetMonitorHeight(mon));
         SetWindowMinSize(minW, minH);
     }
+#ifndef PLATFORM_ANDROID
+    // Packaged layouts: run from the install dir so the relative asset
+    // lookups below (icon, fonts, atlas, cards, strings, sounds) resolve.
+    useInstalledAssetsDir();
+#endif
     // Window icon from the shipped brand assets; harmless if not installed.
     for (const char* path : {"assets/icons/window_icon_256.png",
                              "../assets/icons/window_icon_256.png"}) {

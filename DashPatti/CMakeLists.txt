@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
-project(DashPatti LANGUAGES C CXX)
+# One version for every package (CPack, Info.plist, Windows .rc).
+project(DashPatti VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -114,10 +115,92 @@ if(DASHPATTI_BUILD_RAYLIB)
     endif()
 endif()
 
-# Linux desktop integration: hicolor icons + launcher.
+# Linux desktop integration: hicolor icons + launcher + AppStream metadata.
 if(UNIX AND NOT APPLE)
     install(FILES "${DASHPATTI_ICON_ROOT}/linux/dashpatti.desktop"
             DESTINATION share/applications)
+    install(FILES "${DASHPATTI_ICON_ROOT}/linux/dashpatti.appdata.xml"
+            DESTINATION share/metainfo)
     install(DIRECTORY "${DASHPATTI_ICON_ROOT}/linux/icons/hicolor"
             DESTINATION share/icons)
 endif()
+
+# Installable desktop client. Windows/Linux keep the flat layout the
+# client's executable-relative lookup expects; macOS gets a real .app so
+# Finder, Dock and Launchpad treat it as an application.
+if(DASHPATTI_BUILD_RAYLIB)
+    include(GNUInstallDirs)
+    if(APPLE)
+        # The bundle name (OUTPUT_NAME) is what the user sees; the executable
+        # inside Contents/MacOS carries the same name.
+        set_target_properties(dashpatti_rl_client PROPERTIES
+            MACOSX_BUNDLE TRUE
+            OUTPUT_NAME "DashPatti"
+            MACOSX_BUNDLE_BUNDLE_NAME "DashPatti"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "dashpatti"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_ICON_FILE "AppIcon"
+            MACOSX_BUNDLE_COPYRIGHT "GPL-3.0-only"
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in")
+        install(TARGETS dashpatti_rl_client BUNDLE DESTINATION .)
+        # app.cpp checks Contents/Resources before the install dir (see
+        # useInstalledAssetsDir), so the .app needs no C++ change.
+        install(DIRECTORY client_rl/assets
+                DESTINATION "DashPatti.app/Contents/Resources/client_rl")
+        install(FILES "${DASHPATTI_ICON_ROOT}/macos/dashpatti.icns"
+                DESTINATION "DashPatti.app/Contents/Resources")
+    else()
+        install(TARGETS dashpatti_rl_client RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+        install(DIRECTORY client_rl/assets
+                DESTINATION ${CMAKE_INSTALL_DATADIR}/dashpatti/client_rl)
+    endif()
+endif()
+
+# DEB/RPM (and a tarball) through CPack; AppImage is built by
+# tools/make_appimage.sh.
+set(CPACK_PACKAGE_NAME "dashpatti")
+set(CPACK_PACKAGE_VENDOR "Abhishek Gaire")
+set(CPACK_PACKAGE_CONTACT "Abhishek Gaire")
+if(NOT CPACK_PACKAGE_VERSION)
+    set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+endif()
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Nepali 10 Patti rummy-style card game")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE")
+set(CPACK_DEBIAN_PACKAGE_NAME "dashpatti")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Abhishek Gaire")
+set(CPACK_DEBIAN_PACKAGE_SECTION "games")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libstdc++6, libgl1, libx11-6")
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
+else()
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+endif()
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+if(UNIX AND NOT APPLE)
+    # Refresh the desktop/icon caches after dpkg installs or removes the game.
+    set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
+        "${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postinst;${CMAKE_CURRENT_SOURCE_DIR}/packaging/debian/postrm")
+endif()
+set(CPACK_RPM_PACKAGE_NAME "dashpatti")
+set(CPACK_RPM_PACKAGE_LICENSE "GPLv3")
+set(CPACK_RPM_PACKAGE_GROUP "Amusements/Games")
+# Windows installers: NSIS .exe and WiX .msi (CI installs NSIS).
+if(WIN32)
+    # The WiX generator only converts .txt licenses to RTF; LICENSE has no
+    # extension, so hand it a .txt copy.
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE" "${CMAKE_BINARY_DIR}/LICENSE.txt" COPYONLY)
+    set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_BINARY_DIR}/LICENSE.txt")
+    set(CPACK_PACKAGE_EXECUTABLES "dashpatti_rl_client" "DashPatti")
+    set(CPACK_NSIS_DISPLAY_NAME "DashPatti")
+    set(CPACK_NSIS_PACKAGE_NAME "DashPatti")
+    set(CPACK_NSIS_MUI_ICON "${DASHPATTI_ICON_ROOT}/windows/dashpatti.ico")
+    set(CPACK_NSIS_INSTALLED_ICON_NAME "bin\\\\dashpatti_rl_client.exe")
+    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+    set(CPACK_CREATE_DESKTOP_LINKS "DashPatti")
+    set(CPACK_WIX_PRODUCT_ICON "${DASHPATTI_ICON_ROOT}/windows/dashpatti.ico")
+    set(CPACK_WIX_PROGRAM_MENU_FOLDER "DashPatti")
+    set(CPACK_WIX_ARCHITECTURE "x64")
+endif()
+set(CPACK_GENERATOR "TGZ;DEB;RPM")
+include(CPack)
